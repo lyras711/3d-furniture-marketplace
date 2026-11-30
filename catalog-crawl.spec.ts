@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { isProductPageHtml, validatePublicUrl } from './scripts/catalog-workflow'
+import { isProductPageHtml, normalizeCatalogStartUrl, validatePublicUrl } from './scripts/catalog-workflow'
 import { captureMetadata, isProductName, metadataProductBelongsToCrawl, metadataProductId, parseDimensions, parsePrice, productGroupFor, safeProduct, type MetadataCrawlJob } from './scripts/catalog-metadata-crawl'
 import { validateGlb, validateTexture } from './scripts/catalog-asset'
 import { BoxGeometry, Group, Mesh, MeshStandardMaterial, Texture } from 'three'
@@ -22,6 +22,10 @@ test('metadata deletion only removes products owned by the selected crawl', () =
 test('metadata crawl rejects a retailer name used as the product name', () => {
   expect(isProductName('Polihome', 'Polihome')).toBe(false)
   expect(isProductName('Καναπές Αθήνα', 'Polihome')).toBe(true)
+})
+
+test('catalog start URL preserves category path and meaningful query while removing tracking keys', () => {
+  expect(normalizeCatalogStartUrl('https://shop.example/sofas?color=blue&_gl=campaign&page=2')).toBe('https://shop.example/sofas?color=blue&page=2')
 })
 
 test('catalog discovery distinguishes product pages from product categories', () => {
