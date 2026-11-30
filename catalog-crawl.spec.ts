@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { isProductPageHtml, normalizeCatalogStartUrl, validatePublicUrl } from './scripts/catalog-workflow'
+import { discoverProductUrls, isProductPageHtml, isProductPageUrl, normalizeCatalogStartUrl, validatePublicUrl } from './scripts/catalog-workflow'
 import { captureMetadata, isProductName, metadataProductBelongsToCrawl, metadataProductId, parseDimensions, parsePrice, productGroupFor, safeProduct, type MetadataCrawlJob } from './scripts/catalog-metadata-crawl'
 import { validateGlb, validateTexture } from './scripts/catalog-asset'
 import { BoxGeometry, Group, Mesh, MeshStandardMaterial, Texture } from 'three'
@@ -25,7 +25,67 @@ test('metadata crawl rejects a retailer name used as the product name', () => {
 })
 
 test('catalog start URL preserves category path and meaningful query while removing tracking keys', () => {
-  expect(normalizeCatalogStartUrl('https://shop.example/sofas?color=blue&_gl=campaign&page=2')).toBe('https://shop.example/sofas?color=blue&page=2')
+  expect(normalizeCatalogStartUrl('https://shop.example/sofas?color=blue&_filter=linen&_gl=campaign&page=2')).toBe('https://shop.example/sofas?color=blue&_filter=linen&page=2')
+  expect(normalizeCatalogStartUrl('https://www.epipla1.gr/tapetsarismena-epipla/kanapedes?_gl=campaign')).toBe('https://www.epipla1.gr/tapetsarismena-epipla/kanapedes')
+})
+
+test('catalog discovery recognizes Epipla1 product URLs nested below a category', () => {
+  expect(isProductPageUrl('https://www.epipla1.gr/tapetsarismena-epipla/kanapedes/kanapes-signis-ii.html')).toBe(true)
+  expect(isProductPageUrl('https://www.epipla1.gr/tapetsarismena-epipla/kanapedes')).toBe(false)
+})
+
+test('catalog discovery starts from a category URL and follows nested Epipla1 product links', async () => {
+  const categoryUrl = 'https://www.epipla1.gr/tapetsarismena-epipla/kanapedes'
+  const productUrl = `${categoryUrl}/kanapes-signis-ii.html`
+  const requested: string[] = []
+  const discovered = await discoverProductUrls(
+    `${categoryUrl}?_gl=campaign`,
+    1,
+    { sitemaps: [], disallowed: [], crawlDelayMs: 0 },
+    0,
+    async (url) => {
+      requested.push(url)
+      const path = new URL(url).pathname
+      if (path === '/sitemap.xml' || path === '/sitemap_index.xml') throw new Error('HTTP 404')
+      if (url === categoryUrl) return '<a href="/tapetsarismena-epipla/kanapedes/kanapes-signis-ii.html">Signis II</a>'
+      if (url === productUrl) return '<meta property="og:type" content="product"><h1>Καναπές Signis II</h1>'
+      throw new Error(`Unexpected URL: ${url}`)
+    },
+  )
+  expect(discovered).toEqual([productUrl])
+  expect(requested).toContain(categoryUrl)
+  expect(requested).not.toContain('https://www.epipla1.gr')
+})
+
+test('catalog discovery keeps a category crawl within that category', async () => {
+  const categoryUrl = 'https://www.epipla1.gr/tapetsarismena-epipla/kanapedes'
+  const sofaUrl = `${categoryUrl}/kanapes-signis-ii.html`
+  const otherCategoryUrl = 'https://www.epipla1.gr/tapetsarismena-epipla/krevates/krevati-example.html'
+  const discovered = await discoverProductUrls(
+    categoryUrl,
+    2,
+    { sitemaps: [], disallowed: [], crawlDelayMs: 0 },
+    0,
+    async (url) => {
+      const path = new URL(url).pathname
+      if (path === '/sitemap.xml') return `<urlset><url><loc>${otherCategoryUrl}</loc></url></urlset>`
+      if (path === '/sitemap_index.xml') throw new Error('HTTP 404')
+      if (url === categoryUrl) return `<a href="${sofaUrl}">Signis II</a>`
+      if (url === sofaUrl || url === otherCategoryUrl) return '<meta property="og:type" content="product"><h1>Product</h1>'
+      throw new Error(`Unexpected URL: ${url}`)
+    },
+  )
+  expect(discovered).toEqual([sofaUrl])
+})
+
+test('catalog discovery explains what it checked and how to resolve zero results', async () => {
+  await expect(discoverProductUrls(
+    'https://shop.example/sofas',
+    1,
+    { sitemaps: [], disallowed: [], crawlDelayMs: 0 },
+    0,
+    async () => { throw new Error('unavailable') },
+  )).rejects.toThrow(/We found no product URLs.*from \/sofas.*Use a category or listing URL/)
 })
 
 test('catalog discovery distinguishes product pages from product categories', () => {

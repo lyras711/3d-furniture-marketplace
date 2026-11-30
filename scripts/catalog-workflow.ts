@@ -110,6 +110,15 @@ function normalizeUrl(value: string) {
   return url.toString().replace(/\/$/, '')
 }
 
+export function normalizeCatalogStartUrl(value: string) {
+  const url = new URL(value)
+  url.hash = ''
+  for (const key of [...url.searchParams.keys()]) {
+    if (/^(?:_(?:gl|ga|up|gcl)(?:_|$)|utm_|(?:gclid|fbclid|msclkid)$)/i.test(key)) url.searchParams.delete(key)
+  }
+  return `${url.origin}${url.pathname.replace(/\/+$/, '')}${url.search}`
+}
+
 function slug(value: string) {
   return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 90) || 'product'
 }
@@ -156,7 +165,10 @@ function allowed(url: string, disallowed: string[]) {
   return !disallowed.some((rule) => rule && pathname.startsWith(rule))
 }
 
-const productPath = (pathname: string) => /\/(?:products?|items?|p)\/[^/]+/i.test(pathname)
+export function isProductPageUrl(value: string) {
+  const pathname = new URL(value, 'https://catalog.invalid').pathname
+  return /\/(?:products?|items?|p)\/[^/]+/i.test(pathname) || /\.html?$/i.test(pathname)
+}
 
 export function isProductPageHtml(html: string) {
   const productSchema = /itemtype=["'][^"']*schema\.org\/Product/i.test(html)
@@ -166,59 +178,95 @@ export function isProductPageHtml(html: string) {
   return openGraphProduct || productSchema && namedHeading || jsonLdProduct && /<h1\b/i.test(html)
 }
 
-export async function discoverProductUrls(siteUrl: string, maxProducts = DEFAULT_MAX_PRODUCTS, suppliedPolicy?: Awaited<ReturnType<typeof robotsPolicy>>, delayMs = DEFAULT_DELAY_MS) {
-  const base = new URL(siteUrl)
+export async function discoverProductUrls(siteUrl: string, maxProducts = DEFAULT_MAX_PRODUCTS, suppliedPolicy?: Awaited<ReturnType<typeof robotsPolicy>>, delayMs = DEFAULT_DELAY_MS, fetchTextImpl: (url: string) => Promise<string> = fetchText) {
+  const submitted = normalizeCatalogStartUrl(siteUrl)
+  const base = new URL(submitted)
   const policy = suppliedPolicy || await robotsPolicy(siteUrl)
   const disallowed = policy.disallowed
   const products = new Set<string>()
+  const startPath = base.pathname.replace(/\/+$/, '') || '/'
+  const specificProduct = startPath !== '/' && isProductPageUrl(base.pathname)
+  const categoryScope = startPath !== '/' && !specificProduct
+  const inCategoryScope = (value: string) => {
+    if (!categoryScope) return true
+    const pathname = new URL(value).pathname.replace(/\/+$/, '') || '/'
+    return pathname === startPath || pathname.startsWith(`${startPath}/`)
+  }
+  const visited = new Set<string>()
+  let candidateChecks = 0, candidateFetchFailures = 0, sitemapFetchFailures = 0, pageFetchFailures = 0
   const isProductCandidate = async (url: string) => {
+    candidateChecks += 1
     try {
-      const html = await fetchText(url)
+      const html = await fetchTextImpl(url)
       await sleep(Math.max(delayMs, policy.crawlDelayMs))
       return isProductPageHtml(html)
-    } catch { return false }
+    } catch { candidateFetchFailures += 1; return false }
+  }
+  const discoverFromPages = async () => {
+    const queue = [submitted]
+    while (queue.length && visited.size < 30 && products.size < maxProducts) {
+      const page = normalizeCatalogStartUrl(queue.shift()!)
+      if (visited.has(page) || !allowed(page, disallowed)) continue
+      visited.add(page)
+      try {
+        const html = await fetchTextImpl(page)
+        await sleep(Math.max(delayMs, policy.crawlDelayMs))
+        for (const match of html.matchAll(/href=["']([^"'#]+)["']/gi)) {
+          try {
+            const parsed = new URL(match[1], page)
+            if (parsed.hostname !== base.hostname) continue
+            const productUrl = isProductPageUrl(parsed.pathname)
+            const candidateUrl = productUrl ? normalizeUrl(parsed.toString()) : normalizeCatalogStartUrl(parsed.toString())
+            if (!allowed(candidateUrl, disallowed)) continue
+            if (productUrl && await isProductCandidate(candidateUrl)) products.add(candidateUrl)
+            else {
+              const pathname = parsed.pathname.replace(/\/+$/, '') || '/'
+              const hasPageQuery = [...parsed.searchParams.keys()].some((key) => /^(?:page|paged|p)$/i.test(key))
+              const isStartPagePagination = pathname === startPath && hasPageQuery
+              const isPathPagination = pathname.startsWith(`${startPath === '/' ? '' : startPath}/page/`)
+              if (isStartPagePagination || isPathPagination || /^\/$|\/(?:shop|categor(?:y|ies)|collections?|catalog(?:ue)?)(?:\/|$)/i.test(parsed.pathname)) queue.push(candidateUrl)
+            }
+          } catch {}
+          if (products.size >= maxProducts) break
+        }
+      } catch { pageFetchFailures += 1 }
+    }
   }
   const sitemapQueue = [...new Set([...policy.sitemaps, `${base.origin}/sitemap.xml`, `${base.origin}/sitemap_index.xml`])].filter((value) => { try { const url = new URL(value); return url.protocol === 'https:' && url.hostname === base.hostname } catch { return false } })
   const seenSitemaps = new Set<string>()
-  const submitted = normalizeUrl(siteUrl)
-  if (productPath(base.pathname) && allowed(submitted, disallowed) && await isProductCandidate(submitted)) products.add(submitted)
-  while (sitemapQueue.length && products.size < maxProducts && seenSitemaps.size < 50) {
+  if (isProductPageUrl(base.pathname) && allowed(submitted, disallowed) && await isProductCandidate(submitted)) products.add(normalizeUrl(submitted))
+  if (categoryScope) await discoverFromPages()
+  while (!specificProduct && sitemapQueue.length && products.size < maxProducts && seenSitemaps.size < 50) {
     const sitemap = sitemapQueue.shift()!
     if (seenSitemaps.has(sitemap)) continue
     seenSitemaps.add(sitemap)
     try {
-      const xml = await fetchText(sitemap)
+      const xml = await fetchTextImpl(sitemap)
       await sleep(Math.max(delayMs, policy.crawlDelayMs))
       for (const location of locations(xml)) {
         const candidateUrl = normalizeUrl(location)
         if (/<sitemap|\.xml($|\?)/i.test(candidateUrl) && new URL(candidateUrl).hostname === base.hostname && new URL(candidateUrl).protocol === 'https:') sitemapQueue.push(candidateUrl)
-        else if (new URL(candidateUrl).hostname === base.hostname && productPath(new URL(candidateUrl).pathname) && allowed(candidateUrl, disallowed) && await isProductCandidate(candidateUrl)) products.add(candidateUrl)
+        else if (new URL(candidateUrl).hostname === base.hostname && isProductPageUrl(candidateUrl) && inCategoryScope(candidateUrl) && allowed(candidateUrl, disallowed) && await isProductCandidate(candidateUrl)) products.add(candidateUrl)
         if (products.size >= maxProducts) break
       }
-    } catch {}
+    } catch { sitemapFetchFailures += 1 }
   }
+  if (!products.size && !categoryScope && !specificProduct) await discoverFromPages()
   if (!products.size) {
-    const queue = [siteUrl], visited = new Set<string>()
-    while (queue.length && visited.size < 30 && products.size < maxProducts) {
-      const page = normalizeUrl(queue.shift()!)
-      if (visited.has(page) || !allowed(page, disallowed)) continue
-      visited.add(page)
-      try {
-        const html = await fetchText(page)
-        await sleep(Math.max(delayMs, policy.crawlDelayMs))
-        for (const match of html.matchAll(/href=["']([^"'#]+)["']/gi)) {
-          try {
-            const candidateUrl = normalizeUrl(new URL(match[1], page).toString()), parsed = new URL(candidateUrl)
-            if (parsed.hostname !== base.hostname || !allowed(candidateUrl, disallowed)) continue
-            if (productPath(parsed.pathname) && await isProductCandidate(candidateUrl)) products.add(candidateUrl)
-            else if (/^\/$|\/(?:shop|categor(?:y|ies)|collections?|catalog(?:ue)?)(?:\/|$)/i.test(parsed.pathname)) queue.push(candidateUrl)
-          } catch {}
-          if (products.size >= maxProducts) break
-        }
-      } catch {}
-    }
+    const startBlocked = !allowed(submitted, disallowed)
+    const count = (value: number, unit: string) => `${value} ${unit}${value === 1 ? '' : 's'}`
+    const diagnostics = [
+      `The crawl checked ${count(seenSitemaps.size, 'sitemap')}, ${count(visited.size, 'page')}, and ${count(candidateChecks, 'product page candidate')}.`,
+      candidateFetchFailures ? `${count(candidateFetchFailures, 'candidate request')} failed.` : '',
+      sitemapFetchFailures ? `${count(sitemapFetchFailures, 'sitemap request')} failed.` : '',
+      pageFetchFailures ? `${count(pageFetchFailures, 'page request')} failed.` : '',
+      startBlocked ? `robots.txt blocks the start path ${base.pathname || '/'}.` : '',
+      'Use a category or listing URL that contains product links.',
+      'If JavaScript adds links, product pages lack metadata, or URLs use another pattern, add a retailer adapter.',
+      'The crawler does not bypass robots.txt.',
+    ].filter(Boolean).join(' ')
+    throw new Error(`We found no product URLs for ${base.hostname} from ${base.pathname || '/'}. ${diagnostics}`)
   }
-  if (!products.size) throw new Error(`No product URLs discovered for ${base.hostname}. Check the site URL, sitemap, robots.txt, or retailer adapter.`)
   return [...products].slice(0, maxProducts)
 }
 

@@ -481,14 +481,15 @@ test('admins can preview and save a texture independently for a product variant'
   await page.screenshot({ path: '/tmp/formivo-variant-texture-mobile.png', fullPage: true })
 })
 
-test('ingestion submits a metadata-only crawl for a retailer brand', async ({ page }) => {
+test('ingestion submits a metadata crawl from a retailer category URL', async ({ page }) => {
   const calls = await mockBackend(page)
   await signIn(page)
   await page.getByRole('navigation', { name: 'Admin sections' }).getByRole('button', { name: 'Ingestion' }).click()
   await page.getByLabel('Brand name').fill('Acme Furniture')
-  await page.getByLabel('Brand website').fill('https://acme.example')
+  const categoryUrl = 'https://www.epipla1.gr/tapetsarismena-epipla/kanapedes?_gl=campaign'
+  await page.getByLabel('Website or category URL').fill(categoryUrl)
   await page.getByRole('button', { name: 'Start metadata crawl' }).click()
-  await expect.poll(() => calls.find((call) => call.method === 'POST' && call.path === '/api/admin/catalog-crawls')?.body).toEqual({ website: 'https://acme.example', brandName: 'Acme Furniture', retailerId: 'Acme Furniture', maxProducts: 100, delayMs: 1000 })
+  await expect.poll(() => calls.find((call) => call.method === 'POST' && call.path === '/api/admin/catalog-crawls')?.body).toEqual({ website: categoryUrl, brandName: 'Acme Furniture', retailerId: 'Acme Furniture', maxProducts: 100, delayMs: 1000 })
   await page.screenshot({ path: '/tmp/formivo-catalog-ingestion-desktop.png', fullPage: true })
   await page.setViewportSize({ width: 375, height: 812 })
   await page.screenshot({ path: '/tmp/formivo-catalog-ingestion-mobile.png', fullPage: true })

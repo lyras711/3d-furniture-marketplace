@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { chromium, request as playwrightRequest, type APIRequestContext, type Browser, type Page } from '@playwright/test'
 import { products as bundledProducts, type Product, type ProductMetadata } from '../src/catalog'
 import { applyCatalogMetadataOverrides, duplicateSkuProduct, readCatalogMetadataOverrides } from './catalog-admin'
-import { discoverProductUrls, robotsPolicy, validatePublicUrl } from './catalog-workflow'
+import { discoverProductUrls, normalizeCatalogStartUrl, robotsPolicy, validatePublicUrl } from './catalog-workflow'
 import { firebaseStore, uploadBuffer } from './firebase-store'
 
 export type MetadataCrawlStatus = 'queued' | 'discovering' | 'running' | 'completed' | 'failed'
@@ -44,13 +44,13 @@ export function isProductName(value: unknown, brandName: string) {
 }
 
 export async function createMetadataCrawl(input: { brandName: string; retailerId: string; website: string; maxProducts: number; delayMs: number }) {
-  const website = await validatePublicUrl(input.website)
+  const website = normalizeCatalogStartUrl((await validatePublicUrl(input.website)).toString())
   const brandName = input.brandName.trim()
   const retailerId = slug(input.retailerId || brandName)
   if (!brandName || brandName.length > 100) throw new Error('Brand name must be 1–100 characters.')
   const maxProducts = Number.isFinite(input.maxProducts) ? Math.max(1, Math.min(500, Math.floor(input.maxProducts))) : 100
   const delayMs = Number.isFinite(input.delayMs) ? Math.max(1000, Math.min(60000, Math.floor(input.delayMs))) : 1000
-  const job: MetadataCrawlJob = { id: randomUUID(), brandName, retailerId, website: website.origin, maxProducts, delayMs, status: 'queued', discoveredUrls: [], items: [], currentUrl: null, error: null, createdAt: now(), updatedAt: now() }
+  const job: MetadataCrawlJob = { id: randomUUID(), brandName, retailerId, website, maxProducts, delayMs, status: 'queued', discoveredUrls: [], items: [], currentUrl: null, error: null, createdAt: now(), updatedAt: now() }
   await collection().doc(job.id).create(job)
   return job
 }
