@@ -1,12 +1,18 @@
 (() => {
-  const clean = (value) => String(value ?? '').replace(/\s+/g, ' ').trim()
+  // Structured data is often HTML-escaped once or twice (`&amp;#8211;`).
+  const decode = (value) => {
+    for (let pass = 0; pass < 2 && /&(?:#\d+|#x[\da-f]+|[a-z]+);/i.test(value); pass += 1) { const area = document.createElement('textarea'); area.innerHTML = value.replace(/</g, '&lt;'); value = area.value }
+    return value
+  }
+  const clean = (value) => decode(String(value ?? '')).replace(/\s+/g, ' ').trim()
+  const visible = (node) => node.getClientRects().length > 0
   const plain = (value) => clean(value).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
   const absoluteUrl = (value) => { try { return value ? new URL(String(value).trim(), location.href).href : '' } catch { return '' } }
   const meta = (selector) => document.querySelector(selector)?.getAttribute('content') || ''
   const list = (value) => value == null ? [] : Array.isArray(value) ? value : [value]
-  const types = (value) => list(value?.['@type']).map((type) => String(type).toLowerCase())
+  const types = (value) => list(value?.['@type']).map((type) => String(type).replace(/^https?:\/\/schema\.org\//i, '').toLowerCase())
 
-  const parseJson = (node) => { try { return list(JSON.parse(node.textContent || 'null')) } catch { return [] } }
+  const parseJson = (node) => { try { return list(JSON.parse((node.textContent || 'null').replace(/[\u0000-\u001f]+/g, ' '))) } catch { return [] } }
   const flatten = (values, depth = 0) => depth > 4 ? [] : values.flatMap((value) => value && typeof value === 'object'
     ? [value, ...flatten([...list(value['@graph']), ...list(value.mainEntity), ...list(value.mainEntityOfPage).filter((item) => typeof item === 'object')], depth + 1)]
     : [])
@@ -36,7 +42,7 @@
     || document.body
 
   const nameCandidates = [
-    ...[...document.querySelectorAll('h1')].filter((node) => !isExcluded(node)).map((node) => clean(node.textContent)),
+    ...[...document.querySelectorAll('h1')].filter((node) => !node.closest('header, nav, footer, aside, [class*="related"], [class*="similar"]') || productNode?.contains(node)).sort((left, right) => Number(visible(right)) - Number(visible(left))).map((node) => clean(node.textContent)),
     clean(product.name), clean(productValue('name')), clean(productGroup?.name),
     clean(meta('meta[property="og:title"]')),
   ].filter(Boolean).map((value) => value.slice(0, 200))
@@ -53,6 +59,8 @@
   const urlSlug = new URL(location.href).pathname.split('/').filter(Boolean).pop() || ''
   const skuFromUrl = urlSlug.match(/^(\d+)(?:-|$)|(?:^|-)(\d+)$/)
   if (skuFromUrl) skuCandidates.push(['product URL number', skuFromUrl[1] || skuFromUrl[2]])
+  const shopId = document.querySelector('.product.type-product[id^="product-"]')?.id.match(/^product-(\d+)$/)?.[1]
+  if (shopId) skuCandidates.push(['shop product id', shopId])
 
   const offers = list(product.offers).flatMap((offer) => [offer, ...list(offer?.offers)]).filter((offer) => offer && typeof offer === 'object')
   const offer = offers[0] || {}
@@ -62,8 +70,13 @@
     copy.querySelectorAll('del, s, [class*="old"], [class*="regular"], [class*="was"], [class*="before"]').forEach((item) => item.remove())
     return node.getAttribute('content') || clean(copy.textContent)
   }
+  // "or €8.96 / month for 36 months" is an instalment, not the price.
+  const instalment = (node) => {
+    const own = priceText(node), parent = clean(node.parentElement?.textContent)
+    return [own, parent.length <= 120 ? parent : ''].some((text) => /μηνα|μηνες|δοσ(?:η|εις)|month|instal/i.test(plain(text)))
+  }
   const priceElement = priceSelectors.map((selector) => [...scope.querySelectorAll(selector)]
-    .find((node) => !isExcluded(node) && !node.closest('del, s, [class*="old"], [class*="regular"], [class*="was"], [class*="before"]') && /\d/.test(priceText(node)))).find(Boolean)
+    .find((node) => !isExcluded(node) && !node.closest('del, s, [class*="old"], [class*="regular"], [class*="was"], [class*="before"]') && /\d/.test(priceText(node)) && !instalment(node))).find(Boolean)
   const priceCandidates = [
     ['json-ld offer', offer.price ?? offer.lowPrice ?? offer.priceSpecification?.price],
     ['microdata offer', offerValue('price') || productValue('price')],
@@ -79,26 +92,42 @@
     .map((item) => clean(item?.name || item?.item?.name || '')).filter(Boolean))
   const crumbsFromDom = [...document.querySelectorAll('[class*="breadcrumb"] a, [class*="breadcrumb"] li, nav[aria-label*="readcrumb"] a, [itemtype*="BreadcrumbList"] [itemprop="name"]')]
     .map((node) => clean(node.textContent)).filter((value, index, all) => value && value.length < 80 && all.indexOf(value) === index)
-  const breadcrumbs = [...crumbLists, crumbsFromDom].sort((left, right) => right.length - left.length)[0] || []
-  const isNameCrumb = (crumb) => nameCandidates.some((name) => plain(name).startsWith(plain(crumb)) || plain(crumb).startsWith(plain(name)))
+  const letters = (value) => plain(value).replace(/[^\p{L}\p{N}]+/gu, '')
+  const isNameCrumb = (crumb) => nameCandidates.some((name) => letters(name).startsWith(letters(crumb)) || letters(crumb).startsWith(letters(name)))
+  const genericCrumb = /^(?:home|αρχικη|αρχικησελιδα|ταπροιονταμας|προιοντα|ολαταπροιοντα|products|allproducts|shop|store|καταστημα|eshop)$/
+  const breadcrumbs = [...crumbLists, crumbsFromDom]
+    .map((crumbs) => crumbs.filter((crumb) => letters(crumb) && !genericCrumb.test(letters(crumb)) && !isNameCrumb(crumb)))
+    .sort((left, right) => right.length - left.length)[0] || []
   const backLink = [...document.querySelectorAll('a[href]')].map((link) => clean(link.textContent)).find((text) => /^(?:επιστροφ\S*|back to)\s*(?:σε)?\s*:/i.test(text)) || ''
   const postedIn = [...document.querySelectorAll('.posted_in a, [class*="product-category"] a')].map((node) => clean(node.textContent)).filter(Boolean)
   const categoryCandidates = [
     ...list(product.category).map((value) => clean(typeof value === 'object' ? value?.name : String(value).split('>').pop())),
     clean(productValue('category')),
     backLink ? clean(backLink.slice(backLink.indexOf(':') + 1)) : '',
-    breadcrumbs.length > 1 ? breadcrumbs.slice(1).filter((crumb) => !isNameCrumb(crumb)).at(-1) || '' : '',
+    breadcrumbs.at(-1) || '',
     postedIn[0] || '',
   ].filter(Boolean)
 
+  const linksElsewhere = (element) => {
+    const link = element.closest('a[href]')
+    if (!link) return false
+    const href = absoluteUrl(link.getAttribute('href'))
+    if (!href || /\.(?:jpe?g|png|webp|avif)(?:$|\?)/i.test(href)) return false
+    const target = new URL(href)
+    return target.pathname !== location.pathname || target.hostname !== location.hostname
+  }
+  // Option pickers, contact forms, and linked product cards are not specifications.
+  const isSpecification = (node) => !isExcluded(node) && !linksElsewhere(node) && !node.querySelector('select, input:not([type="hidden"]), textarea')
+    && !node.closest('form')?.querySelector('textarea, input[type="email"], input[type="tel"]') && !(node.querySelector('a[href]') && /€/.test(node.textContent))
   const attributes = []
   const addAttribute = (label, value) => {
     label = clean(label).replace(/[:：]\s*$/, ''); value = clean(value)
+    if (/^(?:n\/?a|[-–—]|)$/i.test(value) || /^βημα \d/.test(plain(label))) return
     if (!label || !value || label.length > 80 || value.length > 600 || label === value) return
     if (!attributes.some((item) => item.label === label && item.value === value)) attributes.push({ label: label.slice(0, 200), value: value.slice(0, 500) })
   }
   for (const row of scope.querySelectorAll('tr')) {
-    if (isExcluded(row)) continue
+    if (!isSpecification(row)) continue
     const labelNode = row.querySelector('th, .data-label, td[data-label]')
     const cells = [...row.querySelectorAll('td')]
     const label = labelNode ? labelNode.textContent || labelNode.getAttribute('data-label') : cells.length === 2 ? cells[0].textContent : ''
@@ -106,17 +135,21 @@
     addAttribute(label, valueCell?.textContent)
   }
   for (const term of scope.querySelectorAll('dt')) {
-    if (isExcluded(term)) continue
+    if (!isSpecification(term)) continue
     const description = term.nextElementSibling?.tagName === 'DD' ? term.nextElementSibling : null
     addAttribute(term.textContent, description?.textContent)
   }
   for (const node of scope.querySelectorAll('li, p, [class*="spec"] div, [class*="attribute"] div, [class*="feature"] div')) {
-    if (isExcluded(node) || node.children.length > 4) continue
+    if (node.children.length > 4 || !isSpecification(node)) continue
     const text = clean(node.textContent)
     const match = text.match(/^([^:：]{2,40})[:：]\s*(.{1,300})$/)
     if (match && !/https?$/i.test(match[1])) addAttribute(match[1], match[2])
   }
   for (const property of list(product.additionalProperty)) addAttribute(property?.name, property?.value ?? property?.description)
+  for (const [label, value] of [['Color', product.color], ['Material', product.material], ['GTIN', product.gtin13 || product.gtin || product.gtin14 || product.gtin8]]) {
+    const text = list(value).map((item) => clean(typeof item === 'object' ? item?.name : item)).filter(Boolean).join(', ')
+    if (text) addAttribute(label, text)
+  }
 
   const descriptionCandidates = [
     clean(product.description), clean(productValue('description')),
@@ -133,14 +166,6 @@
   const imageKeyword = /logo|icon|sprite|avatar|placeholder|flag|badge|payment|banner|loader|spinner|blank\.|pixel|rating|star|social|whatsapp|facebook|instagram|viber|cookie/i
   const largestSrcset = (value) => (value || '').split(',').map((part) => part.trim().split(/\s+/)).map(([url, size]) => ({ url, size: parseFloat(size) || 0 })).sort((left, right) => right.size - left.size)[0]?.url || ''
   const elementImageUrl = (element) => element.getAttribute('data-large_image') || element.getAttribute('data-zoom-image') || element.getAttribute('data-full') || element.getAttribute('data-full-src') || element.getAttribute('data-image') || element.getAttribute('data-src') || element.getAttribute('data-lazy-src') || element.getAttribute('data-original') || largestSrcset(element.getAttribute('data-srcset') || element.getAttribute('srcset')) || element.currentSrc || element.getAttribute('src') || element.getAttribute('content') || (element.tagName === 'A' ? element.getAttribute('href') : '')
-  const linksElsewhere = (element) => {
-    const link = element.closest('a[href]')
-    if (!link) return false
-    const href = absoluteUrl(link.getAttribute('href'))
-    if (!href || /\.(?:jpe?g|png|webp|avif)(?:$|\?)/i.test(href)) return false
-    const target = new URL(href)
-    return target.pathname !== location.pathname || target.hostname !== location.hostname
-  }
   const images = [], seenImages = new Set()
   const addImage = (url, altText = '', width = null, height = null, source = 'page') => {
     url = absoluteUrl(url)
@@ -168,6 +193,46 @@
     }
   }
 
+  // Colour and fabric choices: JSON-LD variants, WooCommerce variations, then plain colour selects.
+  const colourTerm = /colou?r|χρωμ|xrom|xrwm|chrom|υφασμ|yfasm|fabric|finish|φινιρισμ|αποχρωσ/
+  const variantChoices = []
+  const addVariant = (choice) => {
+    const name = clean(choice.name).slice(0, 120)
+    if (name && variantChoices.length < 40 && !variantChoices.some((item) => item.name === name)) variantChoices.push({ sku: null, price: null, availability: null, image: null, ...choice, name })
+  }
+  for (const variant of variants) {
+    const image = list(variant.image)[0], variantOffer = list(variant.offers)[0]
+    addVariant({ name: list(variant.color).map((item) => typeof item === 'object' ? item?.name : item).join(', '), sku: clean(variant.sku) || null, price: variantOffer?.price ?? null, availability: String(variantOffer?.availability || '').split('/').pop() || null, image: absoluteUrl(typeof image === 'string' ? image : image?.url || image?.contentUrl) || null })
+  }
+  const variationForm = document.querySelector('form.variations_form[data-product_variations]')
+  if (!variantChoices.length && variationForm) {
+    let variations = []
+    try { variations = list(JSON.parse(variationForm.getAttribute('data-product_variations'))) } catch {}
+    for (const variation of variations) {
+      const entry = Object.entries(variation?.attributes || {}).find(([key]) => { try { return colourTerm.test(plain(decodeURIComponent(key))) } catch { return false } })
+      if (!entry || !entry[1]) continue
+      const option = [...variationForm.querySelectorAll('select[name="' + CSS.escape(entry[0]) + '"] option')].find((item) => item.value === entry[1])
+      const image = variation.image || {}
+      addVariant({ name: option?.textContent || entry[1], sku: clean(variation.sku) || null, price: variation.display_price ?? null, availability: variation.is_in_stock === false ? 'OutOfStock' : 'InStock', image: absoluteUrl(image.full_src || image.url || image.src) || null })
+    }
+  }
+  // Polihome-style drawers: the trigger shows the current choice and the drawer lists the others.
+  for (const trigger of document.querySelectorAll('[class*="variation-trigger"]')) {
+    const label = clean(trigger.querySelector('[class*="variation-label"]')?.textContent), value = clean(trigger.querySelector('[class*="variation-value"]')?.textContent)
+    if (label && value) addAttribute(label, value)
+  }
+  if (!variantChoices.length) for (const drawer of document.querySelectorAll('[class*="variation-drawer"]')) {
+    const title = drawer.querySelector('[class*="drawer__title"]')
+    if (!title || !colourTerm.test(plain(title.textContent))) continue
+    for (const option of drawer.querySelectorAll('[class*="drawer__option-name"]')) addVariant({ name: option.textContent })
+    if (variantChoices.length) break
+  }
+  if (!variantChoices.length) {
+    const picker = [...scope.querySelectorAll('select')].find((node) => !isExcluded(node) && !node.closest('[class*="group-items"], [class*="bundle"]')
+      && colourTerm.test(plain([node.name, node.id, node.getAttribute('aria-label'), node.labels?.[0]?.textContent].join(' '))))
+    for (const option of picker?.options || []) if (option.value) addVariant({ name: option.textContent })
+  }
+
   const brand = typeof product.brand === 'string' ? product.brand : product.brand?.name || productValue('brand') || meta('meta[property="product:brand"]')
   const availability = String(offer.availability || offerValue('availability') || meta('meta[property="product:availability"]') || clean(scope.querySelector('.stock, [class*="availability"], [class*="stock-status"]')?.textContent) || '').split('/').pop()
   const dimension = (key) => {
@@ -176,6 +241,7 @@
     return typeof value === 'object' ? { value: value.value, unit: value.unitCode || value.unitText || '' } : { value, unit: '' }
   }
   return {
+    variantChoices,
     name: nameCandidates[0] || '', nameCandidates: [...new Set(nameCandidates)].slice(0, 8),
     sku: skuCandidates[0]?.[1] || '', skuSource: skuCandidates[0]?.[0] || null, skuCandidates: skuCandidates.slice(0, 8),
     priceCandidates: priceCandidates.map(([source, value]) => [source, typeof value === 'number' ? value : clean(String(value))]),

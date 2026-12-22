@@ -42,6 +42,8 @@ export interface ProductVariant {
   textureMaterial?: string | null
   materialReference?: string
   sourceAvailability?: string | null
+  sku?: string | null
+  price?: number | null
 }
 
 export interface Product {

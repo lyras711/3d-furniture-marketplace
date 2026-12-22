@@ -356,7 +356,7 @@ const server = createServer(async (request, response) => {
       if (!process.env.WORKER_TASK_SECRET?.trim() || request.headers['x-forma-worker-secret'] !== process.env.WORKER_TASK_SECRET.trim()) throw new ApiError(401, 'Worker task authentication is required.')
       const input = await body(request)
       if (typeof input.jobId !== 'string') throw new ApiError(400, 'jobId is required.')
-      if (url.pathname.endsWith('/catalog-crawls')) { const job = await runMetadataCrawl(input.jobId); if (!job) throw new ApiError(404, 'Catalog crawl not found.'); json(response, 200, job); return }
+      if (url.pathname.endsWith('/catalog-crawls')) { const job = await runMetadataCrawl(input.jobId, { budgetMs: 20 * 60_000 }); if (!job) throw new ApiError(404, 'Catalog crawl not found.'); if (job.status === 'running') await enqueueMetadataCrawl(job.id); json(response, 200, job); return }
       const job = await runCrawlJob(input.jobId)
       if (job.status === 'failed') throw new ApiError(500, job.error || 'Ingestion job failed.')
       json(response, 200, job); return

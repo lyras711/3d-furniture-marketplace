@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
-import { discoverProductUrls, isProductPageHtml, isProductPageUrl, normalizeCatalogStartUrl, validatePublicUrl } from './scripts/catalog-workflow'
-import { captureMetadata, isProductName, metadataProductBelongsToCrawl, metadataProductId, parseDimensions, parsePrice, productGroupFor, safeProduct, type MetadataCrawlJob } from './scripts/catalog-metadata-crawl'
+import { discoverProductUrls, isChallengeResponse, isProductPageHtml, isProductPageUrl, normalizeCatalogStartUrl, parseRobots, robotsAllows, SiteBlockedError, validatePublicUrl } from './scripts/catalog-workflow'
+import { captureMetadata, checkProductPage, isProductName, mergeCrawledProduct, needsRefresh, NotAProductError, parseWeightKg, metadataProductBelongsToCrawl, metadataProductId, parseDimensions, parsePrice, productGroupFor, safeProduct, type MetadataCrawlJob } from './scripts/catalog-metadata-crawl'
 import { validateGlb, validateTexture } from './scripts/catalog-asset'
 import { BoxGeometry, Group, Mesh, MeshStandardMaterial, Texture } from 'three'
 import { cloneProductScene } from './src/productScene'
@@ -210,4 +210,93 @@ test('metadata extraction keeps the product gallery and ignores menus and relate
   expect(draft.metadata).toMatchObject({ weightKg: 65, materials: { 'Ύφασμα': 'Βελουτέ' }, missingFields: [] })
   expect(draft.metadata?.description).toContain('ξύλο οξιάς')
   expect(draft.metadata?.fieldSources.sku).toMatchObject({ source: 'page sku', confidence: 'high' })
+})
+
+const openPolicy = { sitemaps: [], disallowed: [], crawlDelayMs: 0 }
+
+test('crawl stops at the first bot challenge instead of requesting every product', async () => {
+  const requested: string[] = []
+  await expect(discoverProductUrls('https://shop.example/sofas', 50, { ...openPolicy, sitemaps: ['https://shop.example/sitemap.xml'] }, 0, async (url) => {
+    requested.push(url); throw new SiteBlockedError('shop.example is refusing automated visits')
+  })).rejects.toThrow(SiteBlockedError)
+  expect(requested).toEqual(['https://shop.example/sofas'])
+  expect(isChallengeResponse(403, { 'cf-mitigated': 'challenge' })).toBe(true)
+  expect(isChallengeResponse(503, {}, '<html><head><title>Just a moment...</title>')).toBe(true)
+  expect(isChallengeResponse(404, {}, '<title>Not found</title>')).toBe(false)
+})
+
+test('robots.txt wildcards, allow rules and repeated groups are respected', () => {
+  const policy = parseRobots('User-agent: *\nDisallow: /*sort_by*\nDisallow: /*.xml$\nAllow: /sitemap*.xml$\n\nUser-agent: OtherBot\nDisallow: /\n\nUser-agent: *\nDisallow: /cart\nCrawl-delay: 10\nSitemap: https://shop.example/sitemap.xml')
+  expect(policy).toMatchObject({ sitemaps: ['https://shop.example/sitemap.xml'], crawlDelayMs: 10000 })
+  expect(robotsAllows('https://shop.example/sofas?sort_by=price', policy)).toBe(false)
+  expect(robotsAllows('https://shop.example/data.xml', policy)).toBe(false)
+  expect(robotsAllows('https://shop.example/sitemap1.xml', policy)).toBe(true)
+  expect(robotsAllows('https://shop.example/cart', policy)).toBe(false)
+  expect(robotsAllows('https://shop.example/sofas/orion.html', policy)).toBe(true)
+})
+
+test('category discovery follows page-2 links and subcategories kept under /products/', async () => {
+  const pages: Record<string, string> = {
+    'https://shop.example/sofas': '<nav><a href="/beds/bed.html">Menu</a></nav><a href="/sofas/one.html?variation_id=1&amp;x=2">1</a><a href="/sofas/page-2/">2</a>',
+    'https://shop.example/sofas/page-2': '<a href="/sofas/two.html">2</a>',
+    'https://shop.example/products/sofas': '<a href="/products/sofas/corner/">Corner</a>',
+    'https://shop.example/products/sofas/corner': '<a href="/products/330-vertigo/">Vertigo</a>',
+  }
+  const fetchPage = async (url: string) => { if (!pages[url]) throw new Error(`Unexpected URL: ${url}`); return pages[url] }
+  expect(await discoverProductUrls('https://shop.example/sofas', 9, openPolicy, 0, fetchPage)).toEqual(['https://shop.example/sofas/one.html', 'https://shop.example/sofas/two.html'])
+  expect(await discoverProductUrls('https://shop.example/products/sofas/', 9, openPolicy, 0, fetchPage)).toEqual(['https://shop.example/products/330-vertigo'])
+})
+
+test('product pages with escaped schema.org types are accepted and listings are not', () => {
+  const ld = (value: unknown) => `<h1>Title</h1><script type="application/ld+json">${JSON.stringify(value).replace(/\//g, '\\/')}</script>`
+  expect(isProductPageHtml(ld({ '@type': 'https://schema.org/Product', name: 'Houston' }))).toBe(true)
+  expect(isProductPageHtml(ld({ '@type': 'ItemList', itemListElement: [{ '@type': 'ListItem', item: { '@type': 'Product', name: 'Houston' } }] }))).toBe(false)
+})
+
+test('missing, blocked and non-product pages are never stored as products', () => {
+  const page = { url: 'https://shop.example/a', requestedUrl: 'https://shop.example/a', status: 200, headers: {}, html: '<h1>Σαλόνι</h1>' }
+  expect(() => checkProductPage({ ...page, status: 404 })).toThrow(NotAProductError)
+  expect(() => checkProductPage({ ...page, status: 403, headers: { 'cf-mitigated': 'challenge' } })).toThrow(SiteBlockedError)
+  expect(() => checkProductPage(page, { sku: '', priceCandidates: [] })).toThrow(NotAProductError)
+  expect(() => checkProductPage(page, { sku: 'OR-1', skuSource: 'page sku', priceCandidates: [['page price', '690 €']] })).not.toThrow()
+})
+
+test('dimensions ignore parts, power ratings and other sizes of the same product', () => {
+  expect(parseDimensions(['Διάσταση κρεβατιού: 103x170cm', '170x90x80cm / Διάσταση κρεβατιού: 103x170cm'], 'Τριθέσιος καναπές – κρεβάτι Pentone')).toMatchObject({ width: 170, depth: 90, height: 80 })
+  expect(parseDimensions(['Φ23,5x34cm'], 'Φανάρι')).toMatchObject({ width: 23.5, depth: 23.5, height: 34 })
+  expect(parseDimensions(['9 x 40 W'], 'Φωτιστικό οροφής')).toMatchObject({ width: null, depth: null, height: null })
+  const bed = ['Μήκος: 130 / 150 / 170 / 190 / 210', 'Βάθος: 214', 'Ύψος: 130', 'Καταλληλότητα στρώματος: 120 / 140 / 160 / 180 /200 x 200']
+  expect(parseDimensions(bed, 'Κρεβάτι Bedran 160 x 200')).toMatchObject({ width: 170, depth: 214, height: 130, ambiguous: [] })
+  expect(parseDimensions(bed, 'Κρεβάτι Bedran')).toMatchObject({ width: null, depth: 214, height: 130, ambiguous: ['width'] })
+  expect(parseDimensions(['Διαστάσεις (ΥxΠxΒ): 80 x 200 x 90 cm'])).toMatchObject({ width: 200, depth: 90, height: 80 })
+  expect(parseWeightKg('40,000 κ.')).toBe(40)
+  expect(parseWeightKg('850 γρ')).toBe(0.85)
+  expect(parseWeightKg('0,000 κ.')).toBeNull()
+  expect(productGroupFor('Επιτραπέζιο φωτιστικό')).toBe('Lighting')
+})
+
+test('extraction captures colour variants and ignores instalments, pickers and generic breadcrumbs', async ({ page }) => {
+  const variations = JSON.stringify([['gkri', 'OR-G', 690], ['mple', 'OR-B', 720]].map(([value, sku, price]) => ({ attributes: { attribute_pa_xroma: value }, sku, display_price: price, is_in_stock: true, image: { full_src: `https://shop.example/${value}.jpg` } }))).replace(/"/g, '&quot;')
+  await page.setContent(`<body class="single-product"><nav class="woocommerce-breadcrumb"><a>Home</a><a>Τα προϊόντα μας</a><a>Καναπέδες</a></nav><main><div class="product type-product" id="product-77">
+    <h1 style="display:none">Καναπές Orion - Modern Layout</h1><div class="summary"><h1 class="product_title">Καναπές Orion</h1><p class="price"><span class="amount">ή 8,96€ / μήνα για 36 μήνες</span></p>
+    <form class="variations_form" data-product_variations="${variations}"><table><tr><th>Χρώμα</th><td><select name="attribute_pa_xroma"><option value="">Κάντε μία επιλογή</option><option value="gkri">Γκρι</option><option value="mple">Μπλε</option></select></td></tr></table></form></div>
+    <table><tr><th>Βάρος</th><td>40,000 κ.</td></tr><tr><th>Πακέτο</th><td>N/A</td></tr></table></div></main></body>`)
+  const raw = await page.evaluate(captureMetadata) as Parameters<typeof safeProduct>[0]
+  const draft = safeProduct(raw, crawlJob('Shop'), 'https://shop.example/product/orion', [{ url: 'https://storage.example/g.jpg', sourceUrl: 'https://shop.example/gkri.jpg', role: 'hero', altText: null, width: null, height: null }], ['https://storage.example/g.jpg'])
+  expect(draft).toMatchObject({ name: 'Καναπές Orion', price: null, category: 'Καναπέδες', sku: '77' })
+  expect(draft.variants).toMatchObject([{ name: 'Γκρι', sku: 'OR-G', price: 690, thumbnailPath: 'https://storage.example/g.jpg' }, { name: 'Μπλε', sku: 'OR-B', price: 720 }])
+  expect(draft.metadata?.attributes).toEqual([{ label: 'Βάρος', value: '40,000 κ.' }])
+  expect(draft.metadata?.weightKg).toBe(40)
+})
+
+test('crawling again completes an old draft without erasing stored values', () => {
+  const fresh = safeProduct({ nameCandidates: ['Orion'], sku: 'OR-1', skuSource: 'page sku', priceCandidates: [['page price', '690 €']], images: [], category: 'Sofas' }, crawlJob('Shop'), 'https://shop.example/product/orion', [], [])
+  const old = { id: 'shop-old', importedBy: 'metadata-crawl', price: 1.69, width: 200, depth: 90, height: 85, sourceImages: ['https://storage.example/old.jpg'], modelPath: 'https://storage.example/orion.glb', variants: [], metadata: { extractor: 'generic-jsonld-dom-v2', images: [] } }
+  expect(needsRefresh(old)).toBe(true)
+  expect(needsRefresh({ ...old, archived: true })).toBe(false)
+  expect(needsRefresh({ ...old, importedBy: 'admin-manual' })).toBe(false)
+  const merged = mergeCrawledProduct(old, fresh)
+  expect(merged).toMatchObject({ id: 'shop-old', name: 'Orion', price: 690, width: 200, depth: 90, height: 85, sourceImages: old.sourceImages, modelPath: old.modelPath })
+  expect((merged.metadata as { missingFields: string[] }).missingFields).toEqual([])
+  expect(needsRefresh(merged)).toBe(false)
 })

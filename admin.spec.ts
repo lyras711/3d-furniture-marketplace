@@ -495,6 +495,26 @@ test('ingestion submits a metadata crawl from a retailer category URL', async ({
   await page.screenshot({ path: '/tmp/formivo-catalog-ingestion-mobile.png', fullPage: true })
 })
 
+test('ingestion shows the result and missing details of every crawled product', async ({ page }) => {
+  const crawl = { ...metadataCrawl('crawl-results', 'completed', 'Results retailer'), items: [
+    { url: 'https://shop.example/orion', productId: 'shop-orion', name: 'Orion sofa', missing: [], status: 'saved', error: null, updatedAt: '2026-12-22T10:00:00.000Z' },
+    { url: 'https://shop.example/nova', productId: 'shop-nova', name: 'Nova sofa', missing: ['height'], status: 'updated', error: null, updatedAt: '2026-12-22T10:00:00.000Z' },
+    { url: 'https://shop.example/gone', productId: null, status: 'failed', error: 'The retailer refused this page (HTTP 403).', updatedAt: '2026-12-22T10:00:00.000Z' },
+  ] }
+  await mockBackend(page, 'editor', { catalogCrawls: [crawl] })
+  await signIn(page)
+  await page.getByRole('navigation', { name: 'Admin sections' }).getByRole('button', { name: 'Ingestion' }).click()
+  await expect(page.getByText('1 saved · 1 updated · 0 duplicates skipped · 1 failed')).toBeVisible()
+  await page.getByText('Show product results').click()
+  await expect(page.getByRole('link', { name: 'Orion sofa' })).toHaveAttribute('href', '/admin/catalog/shop-orion')
+  await expect(page.getByText('Not on the retailer page: height')).toBeVisible()
+  await expect(page.getByText('The retailer refused this page (HTTP 403).')).toBeVisible()
+  await page.screenshot({ path: '/tmp/forma-admin-crawl-results-desktop.png', fullPage: true })
+  await page.setViewportSize({ width: 375, height: 812 })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375)
+  await page.screenshot({ path: '/tmp/forma-admin-crawl-results-mobile.png', fullPage: true })
+})
+
 test('admins can delete and clear finished crawl history without deleting products or active jobs', async ({ page }) => {
   const calls = await mockBackend(page, 'owner', {
     catalogCrawls: [
