@@ -113,13 +113,13 @@ This replaces the three guided steps, the top bar and the mobile welcome. Spec: 
 - Room names in the scene are buttons that open the room card (rename, use, floor, another look, empty, add to basket). HTML controls in the canvas must stop pointer and click propagation, or R3F treats the click as "missed" and clears the selection.
 - In 3D, inner walls are cut at 1.2 m with dark caps (`DOLLHOUSE_CUT`) while "Lower front walls" is on.
 - "Review & shop" lists pieces by room. The basket button opens it while the basket is empty.
-- Tests: `home-plan.spec.ts` (geometry, furnishing), `home-read.spec.ts` (plan reading on generated drawings), `start.spec.ts` (flows, captures in `/tmp/forma-{start,home,plan-read,wall-edit,room-card,review-rooms}-*.png`). Editor test helpers: `drawFromStart`, `pickTool`, `furniture`, `more`. The Vertex path itself has not been run with real images.
+- Tests: `home-plan.spec.ts` (geometry, furnishing), `home-read.spec.ts` (plan reading on generated drawings), `start.spec.ts` (flows, captures in `/tmp/forma-{start,home,plan-read,wall-edit,room-card,review-rooms}-*.png`). Editor test helpers: `drawFromStart`, `pickTool`, `furniture`, `more`. Gemini was run through `scripts/home-vision.ts` on 6 real plans and 8 photos on 2026-12-25 (20–53 s each); the signed-in browser path with App Check is still unconfirmed, because automated browsers are refused.
 
 ## Import quality (2026-12-25)
 
 - Tested on 15 real plans, 12 clean coloured plans and 8 photos of one real apartment (openly licensed, not stored in the repo). Generated plans alone hid serious failures; always check changes on real drawings too.
 - On-device reading (`src/planPixels.ts`) accepts a reading only when it is `believable`: at least 90% of the wall-like ink became a wall (`explained`), the doors are about one size, and there are 2–18 rooms. Architect drawings with furniture, tiles and dimension lines are refused on purpose; do not loosen this to make more files "work".
-- `tidy` joins rooms whose shared boundary is mostly not drawn. Size from doors is used only when it gives a plausible wall thickness and room size; otherwise it is `assumed`.
+- `tidy` joins rooms whose shared boundary is mostly not drawn. Size from doors is used only when it gives a plausible wall thickness and room size; otherwise it is `assumed`. For AI readings (`planScale`), doors count only when the size suits the number of bedrooms.
 - `buildHome` ignores a `none` opening that would make a room leak outside, and merges unlabelled slivers up to 3 m² into a neighbour.
 - Photos: rooms below 0.25 confidence are left out when others were seen well; a dining area without its own room joins the living room with its furniture; `floor` carries the finish seen. The layout from photos is a typical one, never the real arrangement.
 

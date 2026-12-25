@@ -16,7 +16,7 @@ Anyone can stand in their own home in about a minute, then change furniture and 
 - **Furnishing never cheats.** Real sizes, normal placement checks, nothing added to the basket automatically.
 
 ## Known limits
-- The Vertex path has not been run on real images. The code around it was tested with stand-in readings of real plans and photos.
+- The Vertex path has not been run on real images. Gemini read 6 real plans and 8 photos correctly enough to edit; plans without dimensions still need the size confirmed.
 - Photos need the AI service. A home rebuilt from photos is approximate.
 - Real architect drawings need the AI service; on-device reading refuses them.
 - One floor. Slanted walls need AI reading or drawing by hand.

@@ -128,6 +128,14 @@ test('photos keep an open dining area with its furniture, use the floors seen, a
   expect(table).toBeTruthy()
 })
 
+test('doors read too narrow do not blow the home up to a mansion', () => {
+  const room = (name: string, kind: string, x: number, y: number) => ({ name, kind, confidence: 0.9, outline: [{ x, y }, { x: x + 300, y }, { x: x + 300, y: y + 300 }, { x, y: y + 300 }] })
+  const read = (door: number) => normalizeHomeRead({ planImage: 0, rooms: [room('Living', 'living', 100, 100), room('Bed', 'bedroom', 400, 100), room('Kitchen', 'kitchen', 100, 400), room('Bath', 'bathroom', 400, 400)], openings: [200, 500].map((x) => ({ type: 'door', a: { x, y: 400 }, b: { x: x + door, y: 400 } })) }, 1)
+  expect(planScale(read(70), 1000, 1000).basis).toBe('doors')
+  const tooSmall = planScale(read(20), 1000, 1000)
+  expect(tooSmall.basis).toBe('assumed'); expect(360_000 * tooSmall.scale ** 2).toBeLessThan(100)
+})
+
 test('snapping leaves an edge alone when there is no wall near it', () => {
   const blank: GrayImage = { data: new Uint8Array(400 * 300).fill(255), width: 400, height: 300 }, square = [{ x: 100, y: 100 }, { x: 500, y: 100 }, { x: 500, y: 500 }, { x: 100, y: 500 }]
   snapToInk(square, blank).forEach((p, i) => { expect(p.x).toBeCloseTo(square[i].x, 6); expect(p.y).toBeCloseTo(square[i].y, 6) })

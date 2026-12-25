@@ -58,7 +58,7 @@ test('a home can be described in your own words and left empty', async ({ page }
   expect(roomsOf(project).filter((room) => room.kind === 'bedroom')).toHaveLength(3)
   expect(project.objects).toEqual([])
   await page.getByRole('button', { name: 'Furnish my home' }).click()
-  await expect(page.getByRole('status')).toContainText(/Added \d+ pieces/)
+  await expect(page.locator('[role=status]:not(.object-loading)')).toContainText(/Added \d+ pieces/)
 })
 
 test('a floor plan becomes named 3D rooms on this device, and one number fixes the size', async ({ page }) => {
@@ -97,7 +97,7 @@ test('typing changes the whole home or one room, and unknown words search produc
   await openHome(page)
   const before = await stored(page)
   await page.getByRole('button', { name: 'Make it Japandi' }).click()
-  await expect(page.getByRole('status')).toContainText('Japandi')
+  await expect(page.locator('[role=status]:not(.object-loading)')).toContainText('Japandi')
   const styled = await stored(page)
   expect(styled.floorMaterial).toBe('Pale oak')
   expect(styled.objects.map(({ x, z }) => [x, z])).toEqual(before.objects.map(({ x, z }) => [x, z]))
@@ -112,7 +112,7 @@ test('typing changes the whole home or one room, and unknown words search produc
   await command(page, 'olive')
   await expect(page.locator('.product-card')).toHaveCount(1)
   await command(page, 'velvet ottoman')
-  await expect(page.getByRole('status')).toContainText('No product matches')
+  await expect(page.locator('[role=status]:not(.object-loading)')).toContainText('No product matches')
 })
 
 test('clicking a wall between rooms changes it, and dragging it resizes both rooms', async ({ page }) => {
@@ -162,7 +162,7 @@ test('a room card renames, refloors, refurnishes and buys one room; a piece swap
   await page.getByTitle('Select Haven three-seat sofa').or(page.locator('.review-item-main').filter({ hasText: /sofa|canova/i })).first().click()
   const sofa = (await stored(page)).objects.find((object) => /sofa|canova|vancouver/.test(object.productId ?? ''))!
   await page.locator('.similar-product').first().click()
-  await expect(page.getByRole('status')).toContainText(/replaced in place|too big/)
+  await expect(page.locator('[role=status]:not(.object-loading)')).toContainText(/replaced in place|too big/)
   expect((await stored(page)).objects.some((object) => object.id === sofa.id)).toBe(true)
 })
 

@@ -67,9 +67,11 @@ export function planScale(read: HomeRead, width: number, height: number, area?: 
   if (byRoom) return { scale: byRoom, basis: 'rooms' }
   if (read.totalArea) return { scale: Math.sqrt(read.totalArea / total), basis: 'area' }
   const doors = read.openings.filter((o) => o.type === 'door').map((o) => length(o.a, o.b))
-  if (doors.length >= 2) return { scale: 0.82 / median(doors), basis: 'doors' }
   const bedrooms = Math.min(4, read.rooms.filter((room) => room.kind === 'bedroom').length)
-  return { scale: Math.sqrt(homeSizes[bedrooms].start / total), basis: 'assumed' }
+  const typical = homeSizes[bedrooms].start
+  // Doors are small, so a slightly short reading inflates the whole home. Only trust them when the size suits its bedrooms.
+  if (doors.length >= 2) { const scale = 0.82 / median(doors), size = total * scale ** 2; if (size > typical * 0.4 && size < typical * 2.5) return { scale, basis: 'doors' } }
+  return { scale: Math.sqrt(typical / total), basis: 'assumed' }
 }
 
 export type GrayImage = { data: Uint8Array; width: number; height: number }

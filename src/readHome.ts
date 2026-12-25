@@ -69,7 +69,7 @@ async function requestRead(media: HomeMedia[], area: number | undefined, signal?
   const appCheck = getAppCheck()
   if (!auth || !appCheck) throw new Error('AI reading is not set up on this site.')
   const user = auth.currentUser || (await signInAnonymously(auth)).user
-  const [idToken, appCheckToken] = await Promise.all([user.getIdToken(), getToken(appCheck)])
+  const [idToken, appCheckToken] = await Promise.all([user.getIdToken(), getToken(appCheck).catch(() => { throw new Error('AI reading could not confirm this browser. Turn off ad or tracking blockers for this site, or try another browser.') })])
   const response = await fetch('/api/planner/read-home', { method: 'POST', signal, headers: { authorization: `Bearer ${idToken}`, 'x-firebase-appcheck': appCheckToken.token, 'content-type': 'application/json' }, body: JSON.stringify({ images: media.map(encode), ...(area ? { area } : {}) }) })
   const result = await response.json().catch(() => ({})) as { error?: string }
   if (!response.ok) throw new Error(result.error || `AI reading failed (${response.status}).`)
