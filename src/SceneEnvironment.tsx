@@ -4,6 +4,7 @@ import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber'
 import { Edges, Environment, Grid, Html, Line } from '@react-three/drei'
 import { DoubleSide, Path, Plane, Raycaster, Shape, Vector2, Vector3 } from 'three'
 import { activeTouchCount, beyondSlop, cancelOnMultiTouch, isDoubleTap, TAP_MAX_TRAVEL_PX, type Tap } from './gestures'
+import { inRegion, roomsOf } from './homePlan'
 import { doorSwingSign, fitsFloor, hangOnWall, floorColors, openingStyle, snapWallDrag, getFloorRegions, placeObject, pointInPolygon, productById, snapBuildPoint, wallColors, wallEndpoints, wallFromPoints, wallThickness, type FloorRegion, type Point, type ProjectState, type RoomFeature, type RoomObject } from './editor'
 
 const floor = new Plane(new Vector3(0, 1, 0), 0)
@@ -15,13 +16,16 @@ export function wallFaceAt(wall: RoomFeature, point: Point) {
 export type WallHit = { wallId: string; face?: 1 | -1 }
 const dragType = 'application/x-forma-product'
 export type EditorLightingMode = 'default' | 'day' | 'night'
+const woodTints: Record<string, string> = { 'Pale oak': '#fff8ec', 'Natural oak': '#e4c9a7', Walnut: '#9a6b4b' }
+/** The floor finish of a closed room: its own, or the home's. */
+export const floorOf = (project: ProjectState, region: FloorRegion) => project.roomLabels?.find((label) => label.floor && inRegion(label, region))?.floor ?? project.floorMaterial
 export function FloorSurface({ region, color, finish, elevation = -0.01, ceiling = false }: { region: FloorRegion; color: string; finish?: string; elevation?: number; ceiling?: boolean }) {
   const shape = useMemo(() => {
     const shape = new Shape(region.points.map((p) => new Vector2(p.x, -p.z)))
     shape.holes = region.holes.map((hole) => new Path(hole.map((p) => new Vector2(p.x, -p.z))))
     return shape
   }, [region])
-  return <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, elevation, 0]} receiveShadow castShadow={ceiling} raycast={() => null}><shapeGeometry args={[shape]} onUpdate={(geometry) => { const uv = geometry.getAttribute('uv'); for (let i = 0; i < uv.count; i++) uv.setXY(i, geometry.getAttribute('position').getX(i) / 2, geometry.getAttribute('position').getY(i) / 2); uv.needsUpdate = true }} />{finish?.includes('oak') ? <SurfaceMaterial kind="floor" color={finish === 'Pale oak' ? '#fff8ec' : '#e4c9a7'} /> : <meshStandardMaterial color={color} side={DoubleSide} roughness={ceiling ? 0.85 : 0.7} />}</mesh>
+  return <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, elevation, 0]} receiveShadow castShadow={ceiling} raycast={() => null}><shapeGeometry args={[shape]} onUpdate={(geometry) => { const uv = geometry.getAttribute('uv'); for (let i = 0; i < uv.count; i++) uv.setXY(i, geometry.getAttribute('position').getX(i) / 2, geometry.getAttribute('position').getY(i) / 2); uv.needsUpdate = true }} />{finish && woodTints[finish] ? <SurfaceMaterial kind="floor" color={woodTints[finish]} /> : <meshStandardMaterial color={color} side={DoubleSide} roughness={ceiling ? 0.85 : 0.7} />}</mesh>
 }
 
 type Glass = { color: string; transmission: number; roughness: number; emissive: string; emissiveIntensity: number }
@@ -55,7 +59,8 @@ function OpeningBody({ feature: f, low, y, openingHeight, thickness, selected, s
   </>
 }
 
-export function Architecture({ project, viewMode, cutaway, selectedId, tool, onSelect, onPlace, onMoveEndpoint, onMoveOpening, onDragStart, onDragEnd, onDragCancel = onDragEnd, onErase, onEditLength, lightingMode = 'default' }: {
+export function Architecture({ project, viewMode, cutaway, selectedId, tool, onSelect, onPlace, onMoveEndpoint, onMoveOpening, onDragStart, onDragEnd, onDragCancel = onDragEnd, onErase, onEditLength, editing = false, onMoveWall, lightingMode = 'default' }: {
+  editing?: boolean; onMoveWall?: (id: string, delta: number) => void
   project: ProjectState; viewMode: '2d' | '3d'; cutaway: boolean; selectedId: string | null; tool: string
   onErase?: (id: string) => void; onEditLength?: (id: string) => void
   onSelect: (id: string, point?: Point, face?: 1 | -1) => void; onPlace: (type: 'door' | 'window', x: number, z: number) => void
@@ -65,10 +70,11 @@ export function Architecture({ project, viewMode, cutaway, selectedId, tool, onS
   lightingMode?: EditorLightingMode
 }) {
   const regions = useMemo(() => getFloorRegions(project.features), [project.features])
-  return <>{project.features.filter((f) => f.type === 'wall').map((wall) => <WallObject key={wall.id} {...{ project, viewMode, cutaway, selectedId, tool, onSelect, onPlace, onMoveEndpoint, onMoveOpening, onDragStart, onDragEnd, onDragCancel, onErase, onEditLength, lightingMode, regions }} wall={wall} />)}</>
+  return <>{project.features.filter((f) => f.type === 'wall').map((wall) => <WallObject key={wall.id} {...{ project, viewMode, cutaway, selectedId, tool, onSelect, onPlace, onMoveEndpoint, onMoveOpening, onDragStart, onDragEnd, onDragCancel, onErase, onEditLength, editing, onMoveWall, lightingMode, regions }} wall={wall} />)}</>
 }
-function WallObject({ project, viewMode, cutaway, selectedId, tool, onSelect, onPlace, onMoveEndpoint, onMoveOpening, onDragStart, onDragEnd, onDragCancel = onDragEnd, onErase, onEditLength, lightingMode = 'default', wall, regions }: Parameters<typeof Architecture>[0] & { wall: RoomFeature; regions: FloorRegion[] }) {
-  const { camera, controls } = useThree()
+export const DOLLHOUSE_CUT = 1.2
+function WallObject({ project, viewMode, cutaway, selectedId, tool, onSelect, onPlace, onMoveEndpoint, onMoveOpening, onDragStart, onDragEnd, onDragCancel = onDragEnd, onErase, onEditLength, editing = false, onMoveWall, lightingMode = 'default', wall, regions }: Parameters<typeof Architecture>[0] & { wall: RoomFeature; regions: FloorRegion[] }) {
+  const { camera, controls, gl } = useThree()
   const [front, setFront] = useState(false)
   const drag = useRef<Point | null>(null)
   const openingDrag = useRef<string | null>(null)
@@ -89,6 +95,33 @@ function WallObject({ project, viewMode, cutaway, selectedId, tool, onSelect, on
     return !gesture || gesture.moved || (gesture.moved = beyondSlop(gesture.start, { x: event.clientX, y: event.clientY }))
   }
   const endTouchDrag = () => { touchDrag.current?.release(); touchDrag.current = null }
+  // While editing walls, a wall slides sideways as one piece; the walls that meet it follow.
+  const wallDrag = useRef<{ x: number; z: number } | null>(null)
+  const beginWallDrag = (event: ThreeEvent<PointerEvent>) => {
+    if (!editing || !onMoveWall || tool !== 'select' || event.button !== 0 || (event.pointerType === 'touch' && activeTouchCount() > 1)) return
+    const point = event.ray.intersectPlane(floor, new Vector3())
+    if (!point) return
+    event.stopPropagation()
+    wallDrag.current = { x: point.x, z: point.z }
+    const target = event.target as Element, pointerId = event.pointerId
+    touchDrag.current = { start: { x: event.clientX, y: event.clientY }, moved: false, release: event.pointerType === 'touch' ? cancelOnMultiTouch(() => { wallDrag.current = null; touchDrag.current = null; target.releasePointerCapture?.(pointerId); setControls(true); onDragCancel() }) : () => undefined }
+    target.setPointerCapture?.(pointerId)
+    setControls(false)
+    onDragStart(wall.id)
+  }
+  const dragWall = (event: ThreeEvent<PointerEvent>) => {
+    if (!wallDrag.current) return
+    event.stopPropagation()
+    if (!dragReady(event)) return
+    const point = event.ray.intersectPlane(floor, new Vector3())
+    if (point) onMoveWall?.(wall.id, Math.round(((point.x - wallDrag.current.x) * Math.sin(wall.rotation) + (point.z - wallDrag.current.z) * Math.cos(wall.rotation)) * 20) / 20)
+  }
+  const endWallDrag = (event: ThreeEvent<PointerEvent>) => {
+    if (!wallDrag.current) return
+    event.stopPropagation(); wallDrag.current = null; endTouchDrag()
+    ;(event.target as Element).releasePointerCapture?.(event.pointerId)
+    setControls(true); onDragEnd()
+  }
   const selected = selectedId === wall.id
   const thickness = wallThickness(wall)
   const openings = project.features.filter((f) => f.wallId === wall.id)
@@ -104,7 +137,9 @@ function WallObject({ project, viewMode, cutaway, selectedId, tool, onSelect, on
     const next = direction !== 0 && direction * (nx * (camera.position.x - wall.x) + nz * (camera.position.z - wall.z)) > 0
     if (next !== front) setFront(next)
   })
-  const plan = viewMode === '2d', height = plan || (cutaway && front) ? 0.1 : wall.height
+  // Homes with several rooms open like a dollhouse: walls between rooms are cut low so every room stays visible.
+  const plan = viewMode === '2d', cut = !plan && cutaway && !front && outside === 0 && regions.length > 1
+  const height = plan || (cutaway && front) ? 0.1 : cut ? Math.min(DOLLHOUSE_CUT, wall.height) : wall.height
   const low = height < 0.2
   const xs = [...new Set([-wall.width / 2, wall.width / 2, ...openings.flatMap((f) => [(f.wallOffset || 0) - f.width / 2, (f.wallOffset || 0) + f.width / 2])])].sort((a, b) => a - b)
   const ys = [...new Set([0, height, ...openings.flatMap((f) => [Math.min(height, f.sillHeight || 0), Math.min(height, (f.sillHeight || 0) + f.height)])])].sort((a, b) => a - b)
@@ -136,12 +171,16 @@ function WallObject({ project, viewMode, cutaway, selectedId, tool, onSelect, on
     {xs.slice(0, -1).flatMap((left, i) => ys.slice(0, -1).map((bottom, j) => {
       const right = xs[i + 1], top = ys[j + 1], x = (left + right) / 2, y = (bottom + top) / 2
       if (openings.some((f) => Math.abs(x - (f.wallOffset || 0)) < f.width / 2 && (low || (y >= (f.sillHeight || 0) && y < (f.sillHeight || 0) + f.height)))) return null
-      return <mesh key={`${i}-${j}`} position={[x, y, 0]} userData={{ wallId: wall.id }} castShadow={!plan} receiveShadow onClick={(event) => click(event, wall.id)}>
-        <boxGeometry args={[right - left, top - bottom, thickness]} /><meshStandardMaterial color={selected ? '#93af97' : plan ? '#7e8878' : wallColors[project.wallMaterial]} roughness={0.9} />{selected && <Edges color="#58765d" />}
+      return <mesh key={`${i}-${j}`} position={[x, y, 0]} userData={{ wallId: wall.id }} castShadow={!plan} receiveShadow onClick={(event) => click(event, wall.id)} onPointerDown={beginWallDrag} onPointerMove={dragWall} onPointerUp={endWallDrag} onPointerCancel={endWallDrag}
+        onPointerOver={() => { if (editing && tool === 'select') gl.domElement.style.cursor = 'move' }} onPointerOut={() => { if (!wallDrag.current) gl.domElement.style.cursor = 'auto' }}>
+        <boxGeometry args={[right - left, top - bottom, thickness]} /><meshStandardMaterial color={selected ? '#93af97' : plan ? '#3d4642' : wallColors[project.wallMaterial]} roughness={0.9} />{selected && <Edges color="#58765d" />}
       </mesh>
     }))}
+    {cut && xs.slice(0, -1).map((left, i) => { const x = (left + xs[i + 1]) / 2; return openings.some((f) => Math.abs(x - (f.wallOffset || 0)) < f.width / 2) ? null : <mesh key={`cap-${i}`} position={[x, height + 0.004, 0]} raycast={() => null}><boxGeometry args={[xs[i + 1] - left, 0.012, thickness + 0.002]} /><meshBasicMaterial color="#343a36" /></mesh> })}
     {openings.map((f) => {
-      const openingHeight = low ? 0.08 : f.height, y = low ? 0.065 : (f.sillHeight || 0) + openingHeight / 2
+      const openingHeight = low ? 0.08 : Math.min(f.height, height - (f.sillHeight || 0))
+      if (openingHeight < 0.05) return null
+      const y = low ? 0.065 : (f.sillHeight || 0) + openingHeight / 2
       const windowColor = lightingMode === 'night' ? '#142238' : lightingMode === 'day' ? '#eaf8ff' : '#f5faf7'
       const windowTransmission = lightingMode === 'night' ? 0.04 : lightingMode === 'day' ? 0.82 : 0.98
       const windowRoughness = lightingMode === 'night' ? 0.28 : lightingMode === 'day' ? 0.08 : 0.035
@@ -149,7 +188,7 @@ function WallObject({ project, viewMode, cutaway, selectedId, tool, onSelect, on
       const windowEmissiveIntensity = lightingMode === 'night' ? 0.04 : lightingMode === 'day' ? 0.12 : 0
       return <group key={f.id} position={[f.wallOffset || 0, 0, 0]} onClick={(event) => click(event, f.id)}
         onPointerDown={(event) => {
-          if (event.button !== 0 || tool !== 'select') return
+            if (event.button !== 0 || tool !== 'select') return
           if (event.pointerType === 'touch' && (selectedId !== f.id || activeTouchCount() > 1)) return
           const offset = openingOffset(event)
           if (offset === null) return
@@ -177,7 +216,7 @@ function WallObject({ project, viewMode, cutaway, selectedId, tool, onSelect, on
       return [-1, 1].map((side) => <mesh key={`${i}-${side}`} position={[x, 0.055, side * (thickness / 2 + 0.013)]} castShadow receiveShadow><boxGeometry args={[right - left, 0.11, 0.026]} /><meshStandardMaterial color="#e6dfd2" roughness={0.5} /></mesh>)
     })}
     {selected && <Html center position={[0, height + 0.15, 0]} style={{ pointerEvents: onEditLength ? 'auto' : 'none' }}>{onEditLength ? <button type="button" className="dimension-tag wall-length-edit" aria-label={`Change wall length, now ${wall.width.toFixed(2)} m`} onClick={() => onEditLength(wall.id)}>{wall.width.toFixed(2)} m ✎</button> : <span className="dimension-tag">{wall.width.toFixed(2)} m</span>}</Html>}
-    {plan && !selected && wall.width >= 0.6 && <Html center position={[0, height + 0.15, outside * (thickness / 2 + 0.46)]} style={{ pointerEvents: onEditLength && tool === 'select' ? 'auto' : 'none' }}>{onEditLength && tool === 'select' ? <button type="button" className="wall-length-tag wall-length-edit" aria-label={`Change wall length, now ${wall.width.toFixed(2)} m`} onClick={() => onEditLength(wall.id)}>{wall.width.toFixed(2)} m</button> : <span className="wall-length-tag">{wall.width.toFixed(2)} m</span>}</Html>}
+    {plan && !selected && wall.width >= 0.6 && (outside !== 0 || regions.length < 3) && <Html center zIndexRange={[3, 0]} position={[0, height + 0.15, outside * (thickness / 2 + 0.46)]} style={{ pointerEvents: onEditLength && tool === 'select' ? 'auto' : 'none' }}>{onEditLength && tool === 'select' ? <button type="button" className="wall-length-tag wall-length-edit" aria-label={`Change wall length, now ${wall.width.toFixed(2)} m`} onClick={() => onEditLength(wall.id)}>{wall.width.toFixed(2)} m</button> : <span className="wall-length-tag">{wall.width.toFixed(2)} m</span>}</Html>}
     {selected && tool === 'select' && [-1, 1].map((side, index) => <mesh key={side} position={[side * wall.width / 2, plan ? 0.16 : height + 0.08, 0]}
       onPointerDown={(event) => {
         if (event.button !== 0 || (event.pointerType === 'touch' && activeTouchCount() > 1)) return
@@ -208,7 +247,8 @@ export const BUILD_TOOLS = ['wall', 'room', 'erase', 'sketch']
 /** Tools that draw on the build grid (the plan view shows the whole grid while they are active). */
 export const GRID_TOOLS = ['wall', 'room', 'sketch']
 
-export default function SceneEnvironment({ project, viewMode, gridVisible, tool, snap, wallSnap, lightingMode, onClear, onPlace, onDrop, onBuild, sketch = [], onAddAt }: {
+export default function SceneEnvironment({ project, viewMode, gridVisible, tool, snap, wallSnap, lightingMode, onClear, onPlace, onDrop, onBuild, sketch = [], onAddAt, onSelectRoom, selectedRoomId, showRooms = true, editing = false }: {
+  onSelectRoom?: (id: string) => void; selectedRoomId?: string | null; showRooms?: boolean; editing?: boolean
   project: ProjectState; viewMode: '2d' | '3d'; gridVisible: boolean; tool: string; snap: boolean; wallSnap: boolean; lightingMode: EditorLightingMode
   onClear: () => void; onPlace: (type: 'wall' | 'door' | 'window', x: number, z: number) => void
   onDrop: (id: string, x: number, z: number, wall?: WallHit) => void
@@ -226,6 +266,7 @@ export default function SceneEnvironment({ project, viewMode, gridVisible, tool,
     else invalidate()
   })
   const regions = useMemo(() => getFloorRegions(project.features), [project.features])
+  const rooms = useMemo(() => roomsOf(project, regions), [project, regions])
   const editor3d = viewMode === '3d', day3d = editor3d && lightingMode === 'day', exterior3d = editor3d && lightingMode === 'default'
   const [ghost, setGhost] = useState<{ id: string; x: number; z: number; y: number; rotation: number; valid: boolean } | null>(null)
   // One press–drag–release gesture per wall, room box, erase stroke or sketch stroke (Sims-style), in plan or 3D view.
@@ -329,7 +370,9 @@ export default function SceneEnvironment({ project, viewMode, gridVisible, tool,
         const tap = { x: event.nativeEvent.clientX, y: event.nativeEvent.clientY, time: event.nativeEvent.timeStamp }
         if (onAddAt && isDoubleTap(lastTap.current, tap)) { lastTap.current = null; onAddAt(event.point.x, event.point.z); return }
         lastTap.current = tap
-        onClear()
+        const room = editing && rooms.find((item) => inRegion(event.point, item.region))
+        if (room) onSelectRoom?.(room.id)
+        else onClear()
       }}
       onPointerDown={(event) => {
         if (!building || event.button !== 0 || (event.pointerType === 'touch' && activeTouchCount() > 1)) return
@@ -363,10 +406,12 @@ export default function SceneEnvironment({ project, viewMode, gridVisible, tool,
         if (tool === 'sketch') { if (g.points.length > 2) onBuild({ tool: 'sketch', points: g.points }) }
         else if (g.moved && (tool === 'wall' || tool === 'room' || tool === 'erase')) onBuild({ tool, a: g.start, b: g.end })
       }} onPointerCancel={stopGesture}>
-      <planeGeometry args={[project.width, project.length]} /><meshStandardMaterial color="#eeeee7" roughness={1} />
+      <planeGeometry args={[project.width, project.length]} />{building || !regions.length ? <meshStandardMaterial color="#eeeee7" roughness={1} /> : <shadowMaterial transparent opacity={editor3d ? 0.16 : 0} />}
     </mesh>
-    {regions.map((region) => <FloorSurface key={region.id} region={region} color={floorColors[project.floorMaterial]} finish={viewMode === '3d' ? project.floorMaterial : undefined} />)}
-    {viewMode === '2d' && project.roomLabels?.map((label) => <Html key={label.id} center position={[label.x, 0.12, label.z]} style={{ pointerEvents: 'none' }}><span className="room-name-tag">{label.name}</span></Html>)}
+    {regions.map((region) => <FloorSurface key={region.id} region={region} color={floorColors[floorOf(project, region)]} finish={viewMode === '3d' ? floorOf(project, region) : undefined} />)}
+    {showRooms && rooms.filter((room) => room.labels.length > 0 || editing || (rooms.length > 1 && viewMode === '2d')).map((room) => <Html key={room.id} center position={[room.at.x, 0.12, room.at.z]} zIndexRange={[3, 0]} style={{ pointerEvents: onSelectRoom && tool === 'select' ? 'auto' : 'none' }}>
+      <button type="button" className="room-name-tag" aria-label={`Open ${room.name}, ${room.area.toFixed(1)} m²`} aria-pressed={selectedRoomId === room.id} tabIndex={onSelectRoom && tool === 'select' ? 0 : -1} onPointerDown={(event) => event.stopPropagation()} onPointerUp={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); onSelectRoom?.(room.id) }}>{room.name}<small>{room.area.toFixed(1)} m²</small></button>
+    </Html>)}
     {(gridVisible || building || !regions.length) && <Grid position={[0, 0.005, 0]} args={[project.width, project.length]} cellSize={0.25} sectionSize={1} cellThickness={0.5} sectionThickness={0.9} cellColor="#d0d4c8" sectionColor="#adb8a5" fadeDistance={70} fadeStrength={1} raycast={() => null} />}
     {previewNode}
     {sketch.map((stroke, i) => <group key={i}>{plan(stroke, '#557e61', 4)}</group>)}

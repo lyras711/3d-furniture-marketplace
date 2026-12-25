@@ -16,14 +16,14 @@ const pathname = location.pathname.replace(/\/$/, '')
 const admin = pathname === '/admin' || /^\/admin\/catalog\/[^/]+$/.test(pathname)
 const profile = pathname === '/profile'
 const shopper = pathname === '/for-shoppers'
-const planner = pathname === '/planner' || location.hash.startsWith('#project=')
-const business = !planner && (pathname === '' || pathname === '/for-business' || pathname === '/b2b')
+const business = pathname === '/for-business' || pathname === '/b2b'
+const planner = pathname === '/planner' || (pathname === '' && !requestedArt) || location.hash.startsWith('#project=')
 document.body.classList.toggle('showcase-page', !planner && !admin && !profile)
-document.body.classList.toggle('business-page', business)
-if (planner) document.title = 'Formivo — room planner'
+document.body.classList.toggle('business-page', business && !planner)
+if (planner) document.title = 'Formivo — see your home in 3D'
 if (profile) document.title = 'Formivo — your profile'
 if (shopper) document.title = 'Formivo — Make room for possibility.'
-if (business) {
+if (business && !planner) {
   document.title = 'Formivo for business — spatial shopping for furniture'
   document.querySelector('meta[name="description"]')?.setAttribute('content', 'Formivo helps online furniture stores turn their catalogue into an interactive room-scale shopping experience.')
   document.querySelector('meta[property="og:title"]')?.setAttribute('content', 'Formivo for business — spatial shopping for furniture')

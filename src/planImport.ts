@@ -38,7 +38,7 @@ export type PlanAnalysis = {
   warnings: string[]
 }
 
-async function fileCanvas(file: File) {
+export async function fileCanvas(file: File) {
   if (file.size > 25 * 1024 * 1024) throw new Error('Choose a drawing smaller than 25 MB.')
   if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
     const { getDocument, GlobalWorkerOptions } = await import('pdfjs-dist')
@@ -134,12 +134,14 @@ function joinSolidBands(walls: PixelWall[]) {
   return result.filter((wall) => length(wall) >= 8)
 }
 
-function openingEvidence(gap: PixelWall, gray: Uint8Array, width: number, height: number): PixelOpening['type'] {
+export function openingEvidence(gap: PixelWall, gray: Uint8Array, width: number, height: number): PixelOpening['type'] {
   const start = along(gap, gap.a), end = along(gap, gap.b), coordinate = across(gap), size = end - start
   const ink = (a: number, c: number) => {
     const p = point(gap.horizontal, c, a), x = Math.round(p.x), y = Math.round(p.y)
     return x >= 0 && x < width && y >= 0 && y < height && gray[y * width + x] < 247
   }
+  // A measured gap differs a little from the drawn door leaf, more so in large images.
+  const near = size > 50 ? [-2, -1, 0, 1, 2] : [-1, 0, 1]
   let parallelLines = 0, inLine = false
   for (let c = Math.floor(coordinate - gap.thickness / 2 - 3); c <= coordinate + gap.thickness / 2 + 3; c++) {
     let count = 0
@@ -152,7 +154,7 @@ function openingEvidence(gap: PixelWall, gray: Uint8Array, width: number, height
     let hits = 0
     for (let i = 2; i < 18; i++) {
       const angle = i / 20 * Math.PI / 2, a = hinge + (hinge < (start + end) / 2 ? 1 : -1) * radius * Math.cos(angle), c = coordinate + face + side * radius * Math.sin(angle)
-      if ([-1, 0, 1].some((delta) => ink(a, c + delta))) hits++
+      if (near.some((delta) => ink(a, c + delta))) hits++
     }
     if (hits >= 14) return 'door'
   }

@@ -7,8 +7,10 @@ const square = [[-2.5, -2.5], [2.5, -2.5], [2.5, 2.5], [-2.5, 2.5]]
 const frame = (page: Page) => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
 const save = async (page: Page) => {
   const button = page.getByRole('button', { name: 'Save project', exact: true }), menu = page.getByRole('button', { name: 'Menu', exact: true })
-  await button.or(menu).first().waitFor()
+  const more = page.getByRole('button', { name: 'More', exact: true })
+  await more.or(menu).first().waitFor()
   if (await menu.isVisible()) await menu.click()
+  else await more.click()
   await button.click()
   return page.evaluate(() => JSON.parse(localStorage.getItem('forma-room-planner-project')!))
 }
@@ -65,12 +67,35 @@ async function twist(page: Page, centre: TouchPoint, degrees: number, radius = 7
   await session.detach()
   await frame(page)
 }
+/** Leaves the start screen for the empty drawing grid. */
+async function drawFromStart(page: Page) {
+  const start = page.getByRole('region', { name: 'Start your home' })
+  if (await start.isVisible()) await start.getByRole('button', { name: 'Draw walls' }).click()
+  await frame(page)
+}
+/** Opens wall editing if needed and picks a drawing tool. */
+async function pickTool(page: Page, name: string) {
+  await drawFromStart(page)
+  const tool = page.getByRole('button', { name, exact: true })
+  if (!await tool.isVisible()) await page.getByRole('button', { name: 'Edit walls' }).click()
+  await tool.click()
+  await frame(page)
+}
+const furniture = async (page: Page) => {
+  if (await page.getByLabel('Search products').isVisible()) return
+  await page.getByRole('button', { name: 'Furniture', exact: true }).click()
+  // The canvas gets narrower and the plan refits.
+  await expect.poll(async () => (await page.locator('canvas').boundingBox())!.x).toBeGreaterThan(100)
+  await page.waitForTimeout(300)
+}
+const more = async (page: Page, name: string) => { await page.getByRole('button', { name: 'More', exact: true }).click(); await page.getByRole('group', { name: 'More options' }).getByRole('button', { name, exact: true }).click() }
 async function build(page: Page, points = square) {
-  await page.getByRole('button', { name: 'Wall', exact: true }).click()
+  await drawFromStart(page)
+  await pickTool(page, 'Wall')
   for (let i = 0; i < points.length; i++) await segment(page, points[i], points[(i + 1) % points.length])
-  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: 'Done', exact: true }).click()
   await expect(page.locator('.canvas-frame')).toHaveAttribute('data-room-count', '1')
-  await page.getByRole('button', { name: 'Furnish step' }).click()
+  await furniture(page)
 }
 
 test.beforeEach(async ({ page }) => {
@@ -86,11 +111,12 @@ test('render studio preserves the project and exports the actual interior canvas
   test.setTimeout(120000)
   const errors: string[] = []
   page.on('pageerror', (error) => errors.push(error.message))
-  await expect(page.getByRole('button', { name: 'Render studio', exact: true })).toBeDisabled()
+  await drawFromStart(page)
+  await expect(page.getByRole('button', { name: 'Photo', exact: true })).toBeDisabled()
   await build(page)
   await page.getByTitle('Add Haven three-seat sofa to room').click()
   const before = await save(page)
-  await page.getByRole('button', { name: 'Render studio', exact: true }).click()
+  await page.getByRole('button', { name: 'Photo', exact: true }).click()
   const studio = page.getByRole('dialog', { name: 'Render studio', exact: true })
   await expect(studio.locator('canvas')).toHaveAttribute('data-render-ready', 'true', { timeout: 60000 })
   await expect(studio.getByText('Sample geometry · not retailer-accurate models')).toBeVisible()
@@ -121,7 +147,7 @@ test('walkthrough supports keyboard and touch movement without changing the room
   await build(page)
   await page.getByTitle('Add Haven three-seat sofa to room').click()
   const before = await save(page)
-  await page.getByRole('button', { name: 'Render studio', exact: true }).click()
+  await page.getByRole('button', { name: 'Photo', exact: true }).click()
   const studio = page.getByRole('dialog', { name: 'Render studio', exact: true }), canvas = studio.locator('canvas')
   await expect(canvas).toHaveAttribute('data-render-ready', 'true', { timeout: 60000 })
   await studio.getByRole('button', { name: 'Walk through', exact: true }).click()
@@ -153,7 +179,7 @@ test('unsupported path tracing keeps a usable live preview', async ({ page }) =>
   await page.reload()
   await expect(page.locator('canvas')).toHaveAttribute('data-scene-ready', 'true')
   await build(page)
-  await page.getByRole('button', { name: 'Render studio', exact: true }).click()
+  await page.getByRole('button', { name: 'Photo', exact: true }).click()
   const studio = page.getByRole('dialog', { name: 'Render studio', exact: true })
   await expect(studio.locator('canvas')).toHaveAttribute('data-render-ready', 'true', { timeout: 60000 })
   await studio.getByRole('button', { name: 'Path traced', exact: true }).click()
@@ -181,7 +207,7 @@ test('daylight study renders at desktop and mobile widths with local assets', as
   page.on('pageerror', (error) => errors.push(error.message))
   await page.evaluate((data) => localStorage.setItem('forma-room-planner-project', JSON.stringify(data)), project)
   await page.reload()
-  await page.getByRole('button', { name: 'Render studio', exact: true }).click()
+  await page.getByRole('button', { name: 'Photo', exact: true }).click()
   const studio = page.getByRole('dialog', { name: 'Render studio', exact: true }), canvas = studio.locator('canvas')
   await expect(canvas).toHaveAttribute('data-render-ready', 'true', { timeout: 60000 })
   await page.screenshot({ path: '/tmp/forma-studio-desktop-live.png', fullPage: true })
@@ -200,36 +226,34 @@ test('daylight study renders at desktop and mobile widths with local assets', as
   expect(errors).toEqual([])
 })
 
-test('new workspaces open in floor-plan build mode with empty, import, and template entry points', async ({ page }) => {
-  await expect(page.locator('.canvas-label')).toContainText('Floor plan')
+test('new visitors start with one sentence, and drawing by hand opens an empty saved plan', async ({ page }) => {
+  const start = page.getByRole('region', { name: 'Start your home' })
+  await expect(start.getByRole('button', { name: /Open my home/ })).toBeVisible()
+  await expect(start.getByRole('button', { name: 'Upload plan or photos' })).toBeVisible()
+  for (const name of ['Draw walls', 'Sketch by hand', 'Measure my room', 'Enter a room size', 'Example rooms']) await expect(start.getByRole('button', { name })).toBeVisible()
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('forma-room-planner-project') || '{"features":[]}').features)).toEqual([])
+  await drawFromStart(page)
+  await expect(start).toHaveCount(0)
+  await expect(page.locator('.canvas-frame')).toHaveAttribute('data-view', '2d')
   await expect(page.locator('.canvas-frame')).toHaveAttribute('data-wall-count', '0')
-  await expect(page.locator('.canvas-frame')).toHaveAttribute('data-floor-area', '0.00')
-  await expect(page.getByText('Your space starts here')).toBeVisible()
-  await expect(page.locator('.empty-import-button').filter({ hasText: 'Import floor plan' })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Use a room template', exact: true })).toBeVisible()
-  const p = await save(page)
-  expect(p.objects).toEqual([])
-  expect(p.features).toEqual([])
-  await page.getByRole('button', { name: 'Furnish step' }).click()
+  await segment(page, [-2, -2], [2, -2])
+  await page.getByRole('button', { name: 'Done', exact: true }).click()
+  await furniture(page)
   await expect(page.getByText('Close your walls first')).toBeVisible()
   await page.getByTitle('Add Haven three-seat sofa to room').click()
   await expect(page.getByRole('status')).toContainText('Close a loop of walls first')
-  await page.getByRole('button', { name: 'Room step' }).click()
+  await more(page, 'Room size & finishes')
   await page.getByRole('button', { name: 'New project', exact: true }).click()
-  await expect(page.getByLabel('Room type')).toHaveCount(0)
-  await expect(page.getByLabel('Width (m)')).toHaveCount(0)
   await page.getByLabel('Project name').fill('My own layout')
   await page.getByRole('button', { name: 'Create space' }).click()
-  expect((await save(page)).features).toEqual([])
-  await expect(page.locator('.canvas-label')).toContainText('Floor plan')
-  await page.reload()
-  await expect(page.locator('canvas')).toHaveAttribute('data-scene-ready', 'true')
-  await expect(page.locator('.canvas-label')).toContainText('Floor plan')
+  const project = await save(page)
+  expect(project).toMatchObject({ name: 'My own layout', features: [], objects: [] })
+  await expect(page.locator('.canvas-frame')).toHaveAttribute('data-view', '2d')
 })
 
 test('sketch mode hides extra prompts, keeps a compact bar, and supports undo/redo', async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 559 })
-  await page.getByRole('button', { name: 'Sketch the outline', exact: true }).click()
+  await page.getByRole('button', { name: 'Sketch by hand', exact: true }).click()
   expect({
     emptyHints: await page.locator('.empty-build-hint').count(),
     canvasTips: await page.locator('.canvas-tip').count(),
@@ -256,15 +280,14 @@ test('sketch mode hides extra prompts, keeps a compact bar, and supports undo/re
 })
 
 test('undo removes an in-progress sketch before restoring the previous project', async ({ page }) => {
+  await page.getByRole('button', { name: 'Enter a room size' }).click()
   await page.getByLabel('Room width in metres').fill('4')
   await page.getByLabel('Room length in metres').fill('3')
   await page.getByRole('button', { name: 'Build this room' }).click()
   await expect(page.locator('.canvas-frame')).toHaveAttribute('data-wall-count', '4')
-  await page.getByRole('button', { name: 'New project', exact: true }).click()
-  await page.getByLabel('Project name').fill('Fresh plan')
-  await page.getByRole('button', { name: 'Create space' }).click()
+  await more(page, 'Start a new home')
+  await page.getByRole('button', { name: 'Sketch by hand', exact: true }).click()
   await expect(page.locator('.canvas-frame')).toHaveAttribute('data-wall-count', '0')
-  await page.getByRole('button', { name: 'Sketch the outline', exact: true }).click()
   await segment(page, [-2, -2], [2, -2])
   const makeWalls = page.getByRole('button', { name: 'Make walls' })
   await expect(makeWalls).toBeEnabled()
@@ -279,7 +302,7 @@ test('undo removes an in-progress sketch before restoring the previous project',
 })
 
 test('room templates create editable starter layouts without adding anything to the basket', async ({ page }) => {
-  await page.getByRole('button', { name: 'New project', exact: true }).click()
+  await page.getByRole('button', { name: 'Example rooms', exact: true }).click()
   await page.getByRole('button', { name: /^Living room/ }).click()
   await page.getByRole('button', { name: 'Create room', exact: true }).click()
   const project = await save(page)
@@ -292,20 +315,19 @@ test('room templates create editable starter layouts without adding anything to 
   await expect(page.locator('.shopping-item')).toHaveCount(0)
 })
 
-test('guided steps create a quick room, toggle basket items from review, rename and switch tools by key', async ({ page }) => {
-  await expect(page.getByRole('button', { name: 'Room step' })).toHaveAttribute('aria-current', 'step')
+test('a typed size makes a room, toggle basket items from review, rename and switch tools by key', async ({ page }) => {
+  await page.getByRole('button', { name: 'Enter a room size' }).click()
   await expect(page.getByRole('button', { name: /Close your walls to continue/ })).toBeDisabled()
   await page.getByLabel('Room width in metres').fill('4.5')
   await page.getByLabel('Room length in metres').fill('3.5')
   await page.getByRole('button', { name: 'Build this room' }).click()
   await expect(page.locator('.canvas-frame')).toHaveAttribute('data-floor-area', '15.75')
-  await expect(page.getByRole('button', { name: 'Select', exact: true })).toHaveAttribute('aria-pressed', 'true')
-  await page.getByRole('button', { name: /Next: furnish your room/ }).click()
-  await expect(page.getByRole('button', { name: 'Furnish step' })).toHaveAttribute('aria-current', 'step')
+  await expect(page.locator('.canvas-frame')).toHaveAttribute('data-view', '3d')
+  await furniture(page)
   await page.getByTitle('Add Haven three-seat sofa to room').click()
   await page.getByTitle('Add Arc coffee table to room').click()
   await expect(page.locator('.placed-badge')).toHaveCount(2)
-  await page.getByRole('button', { name: 'Review step' }).click()
+  await more(page, 'Review & shop')
   await page.getByRole('button', { name: 'Add Haven three-seat sofa to basket' }).click()
   expect((await save(page)).objects.map((object: { inBasket?: boolean }) => object.inBasket)).toEqual([true, false])
   await page.getByRole('button', { name: 'Add all products to basket' }).click()
@@ -316,7 +338,7 @@ test('guided steps create a quick room, toggle basket items from review, rename 
   await page.keyboard.press('d')
   await expect(page.getByRole('button', { name: 'Door', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await page.getByRole('button', { name: 'Done' }).click()
-  await expect(page.getByRole('button', { name: 'Select', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByRole('toolbar', { name: 'Drawing tools' })).toHaveCount(0)
   await page.screenshot({ path: '/tmp/forma-review-desktop.png', fullPage: true })
 })
 
@@ -372,8 +394,8 @@ test('desktop shift-selection moves, rotates, duplicates, and baskets products a
 })
 
 test('continuous wall drawing fills only a closed loop, deletion opens it, undo restores it', async ({ page }) => {
-  await page.getByRole('button', { name: 'Wall', exact: true }).click()
-  await expect(page.locator('.canvas-label')).toContainText('Floor plan')
+  await pickTool(page, 'Wall')
+  await expect(page.locator('.canvas-frame')).toHaveAttribute('data-view', '2d')
   for (let i = 0; i < 3; i++) await segment(page, square[i], square[i + 1])
   await expect(page.locator('.canvas-frame')).toHaveAttribute('data-wall-count', '3')
   await expect(page.locator('.canvas-frame')).toHaveAttribute('data-room-count', '0')
@@ -381,8 +403,9 @@ test('continuous wall drawing fills only a closed loop, deletion opens it, undo 
   await segment(page, square[3], square[0])
   await expect(page.locator('.canvas-frame')).toHaveAttribute('data-floor-area', '25.00')
   await page.keyboard.press('Escape')
-  await expect(page.getByRole('button', { name: 'Select', exact: true })).toHaveAttribute('aria-pressed', 'true')
-  await frame(page)
+  await expect(page.getByRole('button', { name: 'Change', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await page.getByRole('button', { name: 'Done', exact: true }).click()
+  await page.waitForTimeout(300)
   const wall = await gridPoint(page, 0, -2.5)
   await page.mouse.click(wall.x, wall.y)
   await expect(page.getByRole('heading', { name: 'Wall', exact: true })).toBeVisible()
@@ -397,11 +420,12 @@ test('continuous wall drawing fills only a closed loop, deletion opens it, undo 
 test('irregular outlines and room partitions produce live non-rectangular floors', async ({ page }) => {
   await build(page, [[-3, -3], [3, -3], [3, 0], [0, 0], [0, 3], [-3, 3]])
   await expect(page.locator('.canvas-frame')).toHaveAttribute('data-floor-area', '27.00')
-  await page.getByRole('button', { name: 'Wall', exact: true }).click()
+  await pickTool(page, 'Wall')
   await segment(page, [-3, 0], [0, 0])
   await expect(page.locator('.canvas-frame')).toHaveAttribute('data-room-count', '2')
   await expect(page.locator('.canvas-frame')).toHaveAttribute('data-floor-area', '27.00')
-  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: 'Done', exact: true }).click()
+  await furniture(page)
   const canvas = page.locator('canvas'), box = (await canvas.boundingBox())!
   const point = await gridPoint(page, 2, 2)
   await page.locator('.product-card').filter({ hasText: 'Arc dining chair' }).dragTo(canvas, { targetPosition: { x: point.x - box.x, y: point.y - box.y } })
@@ -426,20 +450,20 @@ test('connected corner dragging updates walls and floors as one undo step', asyn
 })
 
 test('room boxes share walls, erase removes part of a wall, and drawing works in 3D', async ({ page }) => {
-  await page.getByRole('button', { name: 'Room', exact: true }).click()
+  await pickTool(page, 'Room')
   await segment(page, [-3, -2], [0, 2])
   await expect(page.locator('.canvas-frame')).toHaveAttribute('data-floor-area', '12.00')
   await segment(page, [0, -2], [3, 2])
   await expect(page.locator('.canvas-frame')).toHaveAttribute('data-room-count', '2')
   await expect(page.locator('.canvas-frame')).toHaveAttribute('data-wall-count', '5')
   await expect(page.locator('.canvas-frame')).toHaveAttribute('data-floor-area', '24.00')
-  await page.getByRole('button', { name: 'Erase', exact: true }).click()
+  await pickTool(page, 'Erase')
   await segment(page, [1, -2], [2, -2])
   await expect(page.locator('.canvas-frame')).toHaveAttribute('data-wall-count', '6')
   await expect(page.locator('.canvas-frame')).toHaveAttribute('data-room-count', '1')
   await page.getByTitle('Undo').click()
   await expect(page.locator('.canvas-frame')).toHaveAttribute('data-room-count', '2')
-  await page.getByRole('button', { name: 'Wall', exact: true }).click()
+  await pickTool(page, 'Wall')
   const a = await gridPoint(page, -3, -2), b = await gridPoint(page, -1, -3.5)
   await page.mouse.move(a.x, a.y); await page.mouse.down(); await page.mouse.move(b.x, b.y, { steps: 6 })
   await expect(page.locator('.dimension-tag')).toContainText('m')
@@ -465,6 +489,7 @@ test('tapping a wall length lets you type the exact size and the room stays clos
 })
 
 test('Escape cancels an unfinished wall without leaving capture or phantom geometry', async ({ page }) => {
+  await pickTool(page, 'Wall')
   const a = await gridPoint(page, -2, 0), b = await gridPoint(page, 2, 0)
   await page.mouse.move(a.x, a.y); await page.mouse.down(); await page.mouse.move(b.x, b.y, { steps: 5 })
   await page.keyboard.press('Escape'); await page.mouse.up()
@@ -474,7 +499,7 @@ test('Escape cancels an unfinished wall without leaving capture or phantom geome
 })
 
 test('catalog category, retailer, search, sorting and clear filters still work', async ({ page }) => {
-  await page.getByRole('button', { name: 'Furnish step' }).click()
+  await build(page)
   await expect(page.locator('.product-card').first()).toHaveAttribute('draggable', 'true')
   await page.getByRole('button', { name: 'Seating', exact: true }).click()
   await expect(page.locator('.product-card')).toHaveCount(4)
@@ -540,7 +565,7 @@ test('a slow furniture model keeps the editor visible with an interactive loadin
 test('editor lighting modes preserve the room while switching day and night', async ({ page }) => {
   await build(page)
   await page.getByRole('button', { name: '3D', exact: true }).click(); await frame(page)
-  await page.getByRole('button', { name: 'View options' }).click()
+  await page.getByRole('button', { name: 'More', exact: true }).click()
   const lighting = page.getByLabel('Editor lighting mode')
   await expect(lighting).toHaveValue('default')
   await lighting.selectOption('night')
@@ -637,11 +662,11 @@ test('draw, native-drop, move, rotate, duplicate, save and export a retail list'
 
 test('doors and windows attach to custom walls, survive corner edits, and delete with their wall', async ({ page }) => {
   await build(page)
-  await page.getByRole('button', { name: 'Door', exact: true }).click(); await frame(page)
+  await pickTool(page, 'Door'); await frame(page)
   const point = await gridPoint(page, 0, -2.5)
   await page.mouse.click(point.x, point.y)
   await expect(page.getByRole('heading', { name: 'Door opening' })).toBeVisible()
-  await page.getByRole('button', { name: 'Window', exact: true }).click(); await frame(page)
+  await pickTool(page, 'Window'); await frame(page)
   const windowPoint = await gridPoint(page, 2.5, 0)
   await page.mouse.click(windowPoint.x, windowPoint.y)
   await expect(page.getByRole('heading', { name: 'Window opening' })).toBeVisible()
@@ -649,8 +674,9 @@ test('doors and windows attach to custom walls, survive corner edits, and delete
   const p = await save(page)
   expect(p.features.filter((f: { wallId?: string }) => f.wallId)).toHaveLength(2)
   expect(p.features.find((f: { type: string }) => f.type === 'window').sillHeight).toBe(0)
-  await page.getByRole('button', { name: 'Select', exact: true }).click(); await frame(page)
-  await page.mouse.click((await gridPoint(page, 1.5, -2.5)).x, point.y)
+  await page.getByRole('button', { name: 'Done', exact: true }).click(); await page.waitForTimeout(300)
+  const wallPoint = await gridPoint(page, 1.5, -2.5)
+  await page.mouse.click(wallPoint.x, wallPoint.y)
   await expect(page.getByRole('heading', { name: 'Wall', exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Remove wall' }).click()
   expect((await save(page)).features.some((f: { type: string }) => f.type === 'door')).toBe(false)
@@ -661,9 +687,9 @@ test('doors and windows attach to custom walls, survive corner edits, and delete
 test('multiple openings stay placeable and draggable along their wall', async ({ page }) => {
   await build(page)
   for (const x of [0, 0.2]) {
-    await page.getByRole('button', { name: 'Door', exact: true }).click(); await frame(page)
+    await pickTool(page, 'Door'); await frame(page)
     const point = await gridPoint(page, x, -2.5); await page.mouse.click(point.x, point.y); await frame(page)
-    await expect(page.getByRole('button', { name: 'Select', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByRole('button', { name: 'Change', exact: true })).toHaveAttribute('aria-pressed', 'true')
   }
   await frame(page)
   const from = await gridPoint(page, 0.2, -2.5), to = await gridPoint(page, 1.3, -2.5)
@@ -675,10 +701,10 @@ test('multiple openings stay placeable and draggable along their wall', async ({
 
 test('placing a door ends the tool, and door and window types, sizes and swing are editable', async ({ page }) => {
   await build(page)
-  await page.getByRole('button', { name: 'Door', exact: true }).click(); await frame(page)
+  await pickTool(page, 'Door'); await frame(page)
   const doorPoint = await gridPoint(page, 0, -2.5)
   await page.mouse.click(doorPoint.x, doorPoint.y)
-  await expect(page.getByRole('button', { name: 'Select', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByRole('button', { name: 'Change', exact: true })).toHaveAttribute('aria-pressed', 'true')
   const doorType = page.getByRole('radiogroup', { name: 'Door type' })
   await expect(doorType.getByRole('radio', { name: 'Single door' })).toHaveAttribute('aria-checked', 'true')
   await expect(page.getByRole('group', { name: 'Common sizes' }).getByRole('button', { name: 'Standard 80 cm' })).toHaveAttribute('aria-pressed', 'true')
@@ -691,10 +717,10 @@ test('placing a door ends the tool, and door and window types, sizes and swing a
   expect(door).toMatchObject({ style: 'double', width: 1.4 })
   await doorType.getByRole('radio', { name: 'Sliding door' }).click()
   await expect(page.getByRole('group', { name: 'Door opens' })).toHaveCount(0)
-  await page.getByRole('button', { name: 'Window', exact: true }).click(); await frame(page)
+  await pickTool(page, 'Window'); await frame(page)
   const windowPoint = await gridPoint(page, 2.5, 0)
   await page.mouse.click(windowPoint.x, windowPoint.y)
-  await expect(page.getByRole('button', { name: 'Select', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByRole('button', { name: 'Change', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await page.getByRole('radiogroup', { name: 'Window type' }).getByRole('radio', { name: 'Balcony door' }).click()
   const balcony = (await save(page)).features.find((feature: { type: string }) => feature.type === 'window')
   expect(balcony).toMatchObject({ style: 'balcony', sillHeight: 0, height: 2.2, width: 0.9 })
@@ -762,8 +788,9 @@ test('ceiling items hang from the ceiling and follow its height', async ({ page 
   await page.screenshot({ path: '/tmp/forma-ceiling-items-3d.png' })
 })
 
-test('floor-plan import is reachable from the blank-room quick start', async ({ page }) => {
-  await page.locator('.empty-import-button').filter({ hasText: 'Import floor plan' }).click()
+test('tracing a floor plan by hand stays available from the menu', async ({ page }) => {
+  await drawFromStart(page)
+  await more(page, 'Trace a plan by hand')
   await expect(page.getByRole('dialog', { name: 'Import architectural drawing' })).toBeVisible()
   await expect(page.getByText('AI-assisted · approximate geometry')).toBeVisible()
   const aiConsent = page.getByRole('checkbox')
@@ -778,7 +805,8 @@ test('floor-plan import is reachable from the blank-room quick start', async ({ 
 })
 
 test('floor-plan import uses a known-dimension calibration and creates editable fallback geometry', async ({ page }) => {
-  await page.locator('.empty-import-button').filter({ hasText: 'Import floor plan' }).click()
+  await drawFromStart(page)
+  await more(page, 'Trace a plan by hand')
   await page.getByRole('checkbox').check()
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="500" height="400"><rect x="50" y="50" width="300" height="16" fill="#000"/><rect x="50" y="50" width="16" height="250" fill="#000"/><rect x="334" y="50" width="16" height="250" fill="#000"/><rect x="50" y="284" width="300" height="16" fill="#000"/></svg>`
   await page.getByLabel('Floor plan drawing').setInputFiles({ name: 'room.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(svg) })
@@ -848,7 +876,7 @@ test('legacy saved rooms convert to editable walls without discarding products',
 test('share links reopen user-drawn layouts', async ({ page, context }) => {
   await build(page)
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
-  await page.getByRole('button', { name: 'Share project' }).click()
+  await more(page, 'Share project')
   await expect(page.getByRole('status')).toContainText('Project link copied')
   const link = await page.evaluate(() => navigator.clipboard.readText())
   await page.goto(link)
@@ -939,12 +967,11 @@ test('malformed saved data stays recoverable', async ({ page }) => {
 test('mobile opens on a welcome screen, explains unfinished walls, and builds a room by size', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 }); await page.reload()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
-  const welcome = page.getByRole('region', { name: 'Start your plan' })
-  await expect(welcome.getByRole('heading', { name: 'Let’s draw your home' })).toBeVisible()
-  for (const name of ['Measure my room', 'Sketch it with your finger', 'Draw it on screen', 'Enter a room size', 'Use an example room']) await expect(welcome.getByRole('button', { name })).toBeVisible()
-  await expect(page.getByRole('navigation', { name: 'Planner steps' })).toHaveCount(0)
+  const welcome = page.getByRole('region', { name: 'Start your home' })
+  await expect(welcome.getByRole('heading', { name: /See your home in 3D/ })).toBeVisible()
+  for (const name of ['Open my home', 'Upload plan or photos', 'Draw walls', 'Sketch by hand', 'Measure my room', 'Enter a room size', 'Example rooms']) await expect(welcome.getByRole('button', { name })).toBeVisible()
   await page.screenshot({ path: '/tmp/forma-mobile-welcome.png' })
-  await welcome.getByRole('button', { name: 'Draw it on screen' }).click()
+  await welcome.getByRole('button', { name: 'Draw walls' }).click()
   await segment(page, [-2, -2], [2, -2])
   await page.getByRole('button', { name: 'Done', exact: true }).click()
   await page.getByRole('button', { name: 'Add furniture' }).click()
@@ -969,7 +996,7 @@ test('mobile opens on a welcome screen, explains unfinished walls, and builds a 
 test.describe('touch room workflow', () => {
   test.use({ viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true })
   const drawOnScreen = async (page: Page) => {
-    await page.getByRole('button', { name: 'Draw it on screen' }).tap()
+    await page.getByRole('button', { name: 'Draw walls' }).tap()
     await expect(page.getByRole('toolbar', { name: 'Drawing tools' })).toBeVisible()
     await frame(page)
   }
@@ -1006,7 +1033,7 @@ test.describe('touch room workflow', () => {
   })
 
   test('a rough finger sketch becomes straight walls that close the room', async ({ page }) => {
-    await page.getByRole('button', { name: 'Sketch it with your finger' }).tap()
+    await page.getByRole('button', { name: 'Sketch by hand' }).tap()
     await expect(page.getByRole('toolbar', { name: 'Sketch' })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Make walls' })).toBeDisabled()
     const corners = [[-2, -1.5], [2, -1.5], [2, 1.5], [-2, 1.5]], points: TouchPoint[] = []
@@ -1195,7 +1222,7 @@ test.describe('touch room workflow', () => {
     await expect(page.locator('.canvas-frame')).toHaveAttribute('data-wall-count', '6')
     await expect(page.locator('.canvas-frame')).toHaveAttribute('data-floor-area', '18.00')
     await expect(page.getByRole('status')).toContainText('add doors and windows')
-    await expect(page.locator('.canvas-label')).toContainText('3D view')
+    await expect(page.locator('.canvas-frame')).toHaveAttribute('data-view', '3d')
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375)
     const saved = await save(page)
     expect(saved.features.every((wall: { height: number }) => wall.height === 2.6)).toBe(true)

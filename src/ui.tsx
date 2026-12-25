@@ -1,4 +1,5 @@
 import type { Product } from './catalog'
+import type { CustomRoomItem } from './editor'
 
 export type IconName =
   | 'arrow'
@@ -35,6 +36,10 @@ export type IconName =
   | 'user'
   | 'wall'
   | 'window'
+  | 'send'
+  | 'walk'
+  | 'spark'
+  | 'camera'
 
 
 const EURO = new Intl.NumberFormat('en-IE', {
@@ -76,6 +81,10 @@ export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
     shopping: 'M5 7h14l-1 13H6L5 7Zm3 0a4 4 0 0 1 8 0M9 11v2m6-2v2',
     sliders: 'M4 7h9m4 0h3M4 17h3m4 0h9M15 4.5v5M9 14.5v5',
     sofa: 'M5 11V8.5A2.5 2.5 0 0 1 7.5 6h9A2.5 2.5 0 0 1 19 8.5V11M3 11.5a1.5 1.5 0 0 1 3 0V14h12v-2.5a1.5 1.5 0 0 1 3 0V18H3v-6.5ZM5.5 18v2m13-2v2',
+    send: 'M12 19V5m-6 6 6-6 6 6',
+    walk: 'M13 5.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3ZM9 21l2.5-6-2-3 1-4.5 3 .5 1.5 3 3 1M11.5 15l3 2 .5 4M10.5 7.500 7.500 9.500 7 13',
+    spark: 'M12 3l1.8 5.200L19 10l-5.200 1.800L12 17l-1.800-5.200L5 10l5.200-1.800L12 3ZM19 16v4m-2-2h4',
+    camera: 'M4 8h3l1.500-2.500h7L17 8h3v11H4V8Zm8 8.500a3.200 3.200 0 1 0 0-6.400 3.200 3.200 0 0 0 0 6.400Z',
     sun: 'M12 3v2m0 14v2M3 12h2m14 0h2m-3.36-6.36-1.42 1.42m-8.44 8.44-1.42 1.42m0-11.28 1.42 1.42m8.44 8.44 1.42 1.42M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z',
     trash: 'M5 7h14m-9 4v5m4-5v5M9 7V4h6v3m-9 0 1 13h10l1-13',
     undo: 'M9 13 4 8l5-5M4 8h10.5a5.5 5.5 0 0 1 0 11H11',
@@ -121,3 +130,6 @@ export function ProductThumb({ product, compact = false }: { product: Product; c
     </svg>
   </div>
 }
+
+/** An item the user already owns, drawn as the matching kind of furniture at its real size. */
+export const ownedProduct = (custom: CustomRoomItem): Product => ({ id: 'owned', name: custom.name, brand: '', retailer: '', sku: null, group: /sofa|chair/i.test(custom.category ?? '') ? 'Seating' : 'Decor', category: custom.category ?? '', width: custom.width, depth: custom.depth, height: custom.height, price: null, tone: custom.color, accent: '#4a4038', status: 'Your own item' })

@@ -15,6 +15,8 @@ import { catalogReviews, products, type CatalogReview } from '../src/catalog'
 import { partnerFields, type Partner, type PartnerNote } from '../src/partners'
 import { applyCatalogMetadataOverrides, catalogAssetPrefixFromUrl, catalogReviewState, duplicateSkuProduct, normalizedSku, catalogHasDimensions, catalogIsDeleted, catalogIsHidden, parseCatalogArchiveIds, parseCatalogMetadataOverrides, parseCatalogPermanentDeleteIds, parseManualCatalogProduct, readCatalogMetadataOverrides } from './catalog-admin'
 import { VertexPlanVisionProvider } from './plan-vision'
+import { VertexHomeVisionProvider } from './home-vision'
+import type { HomeReadImage } from '../src/homeRead'
 import { clearFinishedMetadataCrawls, createMetadataCrawl, refetchMetadataProduct, deleteMetadataCrawl, getMetadataCrawl, listMetadataCrawls, runMetadataCrawl } from './catalog-metadata-crawl'
 import { firebaseStore, uploadBuffer } from './firebase-store'
 import { validateGlb, validateTexture } from './catalog-asset'
@@ -26,6 +28,7 @@ const host = process.env.ADMIN_HOST || (process.env.PORT ? '0.0.0.0' : '127.0.0.
 const workers = new Set<string>()
 const tasks = new CloudTasksClient()
 const planVision = new VertexPlanVisionProvider()
+const homeVision = new VertexHomeVisionProvider()
 
 class ApiError extends Error {
   constructor(public status: number, message: string) { super(message) }
@@ -350,6 +353,24 @@ const server = createServer(async (request, response) => {
         json(response, 200, result); return
       } catch {
         throw new ApiError(503, 'Vertex AI plan detection is unavailable. Use the local fallback or try again later.')
+      }
+    }
+    if (request.method === 'POST' && url.pathname === '/api/planner/read-home') {
+      const uid = await plannerUser(request), input = await body(request, 12 * 1024 * 1024)
+      if (!Array.isArray(input.images) || !input.images.length || input.images.length > 14) throw new ApiError(400, 'Send 1 to 14 images.')
+      const images = input.images.map((value): HomeReadImage => {
+        const image = value && typeof value === 'object' ? value as Record<string, unknown> : {}, { data, mimeType, width, height } = image
+        if ((mimeType !== 'image/jpeg' && mimeType !== 'image/png') || typeof data !== 'string' || data.length > 6 * 1024 * 1024 || ![width, height].every((side) => Number.isInteger(side) && Number(side) >= 1 && Number(side) <= 1800)) throw new ApiError(400, 'An image is invalid or too large.')
+        const bytes = Buffer.from(data, 'base64'), magic = bytes.subarray(0, 4).toString('hex')
+        if (bytes.toString('base64') !== data || (mimeType === 'image/png' ? magic !== '89504e47' : !magic.startsWith('ffd8ff'))) throw new ApiError(400, 'Image data does not match its type.')
+        return { data, mimeType, width: Number(width), height: Number(height) }
+      })
+      if (input.area !== undefined && (typeof input.area !== 'number' || !Number.isFinite(input.area) || input.area < 4 || input.area > 1200)) throw new ApiError(400, 'The home size must be between 4 and 1200 square metres.')
+      try { await consumePlanQuota(uid) } catch (error) { if (error instanceof ApiError) throw error; throw new ApiError(503, 'The AI usage counter is unavailable.') }
+      try { json(response, 200, await homeVision.read({ images, ...(typeof input.area === 'number' ? { area: input.area } : {}) })); return } catch (error) {
+        console.error(`read-home failed: ${error instanceof Error ? error.message : 'unknown error'}`)
+        if (error instanceof Error && error.message.startsWith('No rooms')) throw new ApiError(422, error.message)
+        throw new ApiError(503, 'AI reading is unavailable right now. Try again in a minute.')
       }
     }
     if (request.method === 'POST' && (url.pathname === '/api/worker/jobs' || url.pathname === '/api/worker/catalog-crawls')) {

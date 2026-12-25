@@ -1,7 +1,7 @@
 import { products, type Product } from './catalog'
 
 export type Point = { x: number; z: number }
-export type CustomRoomItem = { name: string; width: number; depth: number; height: number; color: string; kind: 'furniture' | 'rug' | 'wall' | 'ceiling' }
+export type CustomRoomItem = { name: string; width: number; depth: number; height: number; color: string; kind: 'furniture' | 'rug' | 'wall' | 'ceiling'; /** Catalogue category this item resembles (from photos), used to draw it and to suggest replacements. */ category?: string }
 /** Wall-mounted items also carry `wallId`/`wallOffset` (metres from the wall centre), `wallSide` (+1 = along the wall normal) and `elevation` (metres from floor to the item's bottom). Their x/z/rotation are derived from the wall. Ceiling items are placed like floor items; their `elevation` is derived so the top touches the ceiling. */
 export type RoomObject = { id: string; productId?: string; variantId?: string; custom?: CustomRoomItem; x: number; z: number; rotation: number; inBasket?: boolean; mirrored?: boolean; wallId?: string; wallOffset?: number; wallSide?: 1 | -1; elevation?: number }
 export type DoorStyle = 'hinged' | 'double' | 'sliding' | 'opening'
@@ -13,7 +13,10 @@ export type RoomFeature = {
   /** Doors and windows only. Missing values mean a hinged door or a casement window. `hinge` is the wall-local end (left = −X); `swing` is relative to the room the opening belongs to. */
   style?: DoorStyle | WindowStyle; hinge?: 'left' | 'right'; swing?: 'in' | 'out'
 }
-export type ProjectRoomLabel = { id: string; name: string; x: number; z: number; confidence: number }
+export const roomKinds = ['living', 'kitchen', 'dining', 'bedroom', 'bathroom', 'hall', 'office', 'studio', 'balcony', 'storage', 'other'] as const
+export type RoomKind = (typeof roomKinds)[number]
+/** Names the closed room its point lies in. `kind` drives furnishing; `floor` overrides the home's floor finish in that room. */
+export type ProjectRoomLabel = { id: string; name: string; x: number; z: number; confidence: number; kind?: RoomKind; floor?: string }
 export type PlanImportInfo = { provider: 'local' | 'vertex-ai'; confidence: number; scaleCalibrated: boolean }
 export interface ProjectState {
   schemaVersion?: 2 | 3
@@ -29,14 +32,14 @@ export function replaceCatalogProducts(next: Product[]) {
 }
 export type RoomItemShape = Pick<Product, 'name' | 'width' | 'depth' | 'height' | 'category' | 'tone' | 'accent'>
 export function roomItemShape(object: RoomObject): RoomItemShape | null {
-  if (object.custom) return { name: object.custom.name, width: object.custom.width, depth: object.custom.depth, height: object.custom.height, category: object.custom.kind === 'rug' ? 'Rug' : 'Custom', tone: object.custom.color, accent: object.custom.color }
+  if (object.custom) return { name: object.custom.name, width: object.custom.width, depth: object.custom.depth, height: object.custom.height, category: object.custom.kind === 'rug' ? 'Rug' : object.custom.category ?? 'Custom', tone: object.custom.color, accent: object.custom.color }
   const product = object.productId ? productById.get(object.productId) : null
   return product ? product : null
 }
 function isCustomRoomItem(value: unknown): value is CustomRoomItem {
   if (!value || typeof value !== 'object') return false
   const item = value as CustomRoomItem
-  return typeof item.name === 'string' && item.name.trim().length > 0 && item.name.length <= 80 && [item.width, item.depth].every((dimension) => Number.isFinite(dimension) && dimension >= 1 && dimension <= 2000) && Number.isFinite(item.height) && item.height >= 1 && item.height <= 600 && /^#[\da-f]{6}$/i.test(item.color) && ['furniture', 'rug', 'wall', 'ceiling'].includes(item.kind)
+  return typeof item.name === 'string' && item.name.trim().length > 0 && item.name.length <= 80 && [item.width, item.depth].every((dimension) => Number.isFinite(dimension) && dimension >= 1 && dimension <= 2000) && Number.isFinite(item.height) && item.height >= 1 && item.height <= 600 && /^#[\da-f]{6}$/i.test(item.color) && ['furniture', 'rug', 'wall', 'ceiling'].includes(item.kind) && (item.category === undefined || (typeof item.category === 'string' && item.category.length <= 40))
 }
 function isRoomObject(value: unknown): value is RoomObject {
   if (!value || typeof value !== 'object') return false
@@ -45,8 +48,8 @@ function isRoomObject(value: unknown): value is RoomObject {
   const wallFields = (item.wallId === undefined || typeof item.wallId === 'string') && (item.wallOffset === undefined || Number.isFinite(item.wallOffset)) && (item.wallSide === undefined || item.wallSide === 1 || item.wallSide === -1) && (item.elevation === undefined || (Number.isFinite(item.elevation) && item.elevation >= 0 && item.elevation <= 6))
   return typeof item.id === 'string' && (catalogItem || customItem) && wallFields && (item.inBasket === undefined || typeof item.inBasket === 'boolean') && (item.mirrored === undefined || typeof item.mirrored === 'boolean') && [item.x, item.z, item.rotation].every(Number.isFinite)
 }
-export const floorColors: Record<string, string> = { 'Natural oak': '#cfb58f', 'Pale oak': '#e1d3b8', 'Warm concrete': '#c9c6bd' }
-export const wallColors: Record<string, string> = { 'Warm white': '#f1eee6', 'Soft sage': '#c8d1c0', 'Sand': '#ded0bb' }
+export const floorColors: Record<string, string> = { 'Natural oak': '#cfb58f', 'Pale oak': '#e1d3b8', Walnut: '#7b5438', 'Warm concrete': '#c9c6bd', 'Light stone': '#dedad0', 'Dark slate': '#6d7070', Terracotta: '#c08362', Carpet: '#b5aa9c' }
+export const wallColors: Record<string, string> = { 'Warm white': '#f1eee6', 'Soft sage': '#c8d1c0', 'Sand': '#ded0bb', Olive: '#8f9b72', Clay: '#c99c82', Charcoal: '#565b5c' }
 export const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value))
 const EPS = 0.00001
 const cross = (a: Point, b: Point) => a.x * b.z - a.z * b.x
@@ -255,7 +258,7 @@ export function hangOnWall(object: RoomObject, project: ProjectState, point?: Po
   return { ...object, wallId: wall.id, wallSide: side, wallOffset, elevation, rotation: wall.rotation + (side === 1 ? 0 : Math.PI), x: wall.x + wallOffset * Math.cos(wall.rotation) + nx * side * out, z: wall.z - wallOffset * Math.sin(wall.rotation) + nz * side * out }
 }
 /** Wall items that share a wall face and overlap along it and vertically; doors and windows block both faces. */
-function wallItemClashes(object: RoomObject, project: ProjectState) {
+export function wallItemClashes(object: RoomObject, project: ProjectState) {
   const shape = roomItemShape(object)
   if (!shape || !object.wallId) return []
   const width = shape.width / 100, bottom = object.elevation ?? 0, top = bottom + shape.height / 100, offset = object.wallOffset ?? 0
@@ -277,6 +280,18 @@ export function overlaps(a: RoomObject, b: RoomObject) {
   if (!pa || !pb || pa.category === 'Rug' || pb.category === 'Rug' || isWallMounted(a) || isWallMounted(b) || isCeilingHung(a) !== isCeilingHung(b)) return false
   return footprintsOverlap(a, b, pa, pb)
 }
+/** Doors and balcony doors whose clear floor (a walking passage on both sides, extended to the leaf radius on the swing side) the item covers. */
+export function blockedDoors(object: RoomObject, project: ProjectState, regions = getFloorRegions(project.features)) {
+  const item = roomItemShape(object)
+  if (!item || item.category === 'Rug' || mountOf(object) !== 'floor') return []
+  return project.features.filter((f) => f.type === 'door' || (f.type === 'window' && openingStyle(f) === 'balcony')).filter((door) => {
+    const dx = object.x - door.x, dz = object.z - door.z, extent = footprint(item, object.rotation - door.rotation)
+    if (Math.hypot(dx, dz) > 6) return false
+    const along = dx * Math.cos(door.rotation) - dz * Math.sin(door.rotation)
+    const across = (dx * Math.sin(door.rotation) + dz * Math.cos(door.rotation)) * (door.type === 'door' ? doorSwingSign(door, project.features.find((wall) => wall.id === door.wallId), regions) : 1)
+    return Math.abs(along) < door.width / 2 + extent.x && across > -(0.65 + extent.z) && across < (door.type === 'door' ? doorReach(door) : 0.65) + extent.z
+  })
+}
 export function placementWarnings(project: ProjectState) {
   const warnings: { id: string; message: string }[] = [], regions = getFloorRegions(project.features)
   project.objects.forEach((object, index) => {
@@ -296,13 +311,7 @@ export function placementWarnings(project: ProjectState) {
       project.objects.forEach((other) => { const shape = roomItemShape(other); if (shape && mountOf(other) === 'floor' && shape.category !== 'Rug' && shape.height / 100 > (object.elevation ?? 0) + 0.02 && footprintsOverlap(object, other, item, shape)) warnings.push({ id: object.id, message: `${item.name} may hit ${shape.name}.` }) })
       return
     }
-    project.features.filter((f) => f.type === 'door' || (f.type === 'window' && openingStyle(f) === 'balcony')).forEach((door) => {
-      const dx = object.x - door.x, dz = object.z - door.z, extent = footprint(item, object.rotation - door.rotation)
-      const along = dx * Math.cos(door.rotation) - dz * Math.sin(door.rotation)
-      const across = (dx * Math.sin(door.rotation) + dz * Math.cos(door.rotation)) * (door.type === 'door' ? doorSwingSign(door, project.features.find((wall) => wall.id === door.wallId), regions) : 1)
-      // Clear floor: a walking passage on both sides, extended on the swing side to the leaf radius.
-      if (item.category !== 'Rug' && Math.abs(along) < door.width / 2 + extent.x && across > -(0.65 + extent.z) && across < (door.type === 'door' ? doorReach(door) : 0.65) + extent.z) warnings.push({ id: object.id, message: `${item.name} may block the door clearance.` })
-    })
+    blockedDoors(object, project, regions).forEach(() => warnings.push({ id: object.id, message: `${item.name} may block the door clearance.` }))
   })
   return warnings
 }
@@ -371,7 +380,7 @@ export function migrateProject(project: ProjectState): ProjectState {
 export function isProject(value: unknown): value is ProjectState {
   if (!value || typeof value !== 'object') return false
   const p = value as ProjectState
-  return (p.schemaVersion === undefined || p.schemaVersion === 2 || p.schemaVersion === 3) && typeof p.name === 'string' && typeof p.roomType === 'string' && [p.width, p.length].every((v) => Number.isFinite(v) && v >= 2 && v <= 40) && Number.isFinite(p.ceilingHeight) && p.ceilingHeight >= 2 && p.ceilingHeight <= 6 && typeof p.floorMaterial === 'string' && typeof p.wallMaterial === 'string' && (p.roomLabels === undefined || (Array.isArray(p.roomLabels) && p.roomLabels.length <= 40 && p.roomLabels.every((label) => label && typeof label.id === 'string' && typeof label.name === 'string' && [label.x, label.z, label.confidence].every(Number.isFinite) && label.confidence >= 0 && label.confidence <= 1))) && (p.planImport === undefined || (typeof p.planImport === 'object' && p.planImport !== null && ['local', 'vertex-ai'].includes(p.planImport.provider) && Number.isFinite(p.planImport.confidence) && p.planImport.confidence >= 0 && p.planImport.confidence <= 1 && typeof p.planImport.scaleCalibrated === 'boolean')) && Array.isArray(p.objects) && p.objects.length <= 1000 && p.objects.every((o) => isRoomObject(o)) && Array.isArray(p.features) && p.features.length <= 200 && p.features.every((f) => f && typeof f.id === 'string' && ['wall', 'door', 'window'].includes(f.type) && [f.x, f.z, f.rotation, f.width, f.height].every(Number.isFinite) && f.width >= 0.25 && f.width <= 60 && f.height >= 0.3 && f.height <= 6 && (f.sillHeight === undefined || Number.isFinite(f.sillHeight)) && (f.wallId === undefined || typeof f.wallId === 'string') && (f.wallOffset === undefined || Number.isFinite(f.wallOffset)) && (f.thickness === undefined || (Number.isFinite(f.thickness) && f.thickness >= 0.02 && f.thickness <= 2)) && (f.style === undefined || (f.type === 'door' ? doorStyles : f.type === 'window' ? windowStyles : []).includes(f.style as never)) && (f.hinge === undefined || ['left', 'right'].includes(f.hinge)) && (f.swing === undefined || ['in', 'out'].includes(f.swing)))
+  return (p.schemaVersion === undefined || p.schemaVersion === 2 || p.schemaVersion === 3) && typeof p.name === 'string' && typeof p.roomType === 'string' && [p.width, p.length].every((v) => Number.isFinite(v) && v >= 2 && v <= 40) && Number.isFinite(p.ceilingHeight) && p.ceilingHeight >= 2 && p.ceilingHeight <= 6 && typeof p.floorMaterial === 'string' && typeof p.wallMaterial === 'string' && (p.roomLabels === undefined || (Array.isArray(p.roomLabels) && p.roomLabels.length <= 40 && p.roomLabels.every((label) => label && typeof label.id === 'string' && typeof label.name === 'string' && [label.x, label.z, label.confidence].every(Number.isFinite) && label.confidence >= 0 && label.confidence <= 1 && (label.kind === undefined || roomKinds.includes(label.kind)) && (label.floor === undefined || typeof label.floor === 'string')))) && (p.planImport === undefined || (typeof p.planImport === 'object' && p.planImport !== null && ['local', 'vertex-ai'].includes(p.planImport.provider) && Number.isFinite(p.planImport.confidence) && p.planImport.confidence >= 0 && p.planImport.confidence <= 1 && typeof p.planImport.scaleCalibrated === 'boolean')) && Array.isArray(p.objects) && p.objects.length <= 1000 && p.objects.every((o) => isRoomObject(o)) && Array.isArray(p.features) && p.features.length <= 200 && p.features.every((f) => f && typeof f.id === 'string' && ['wall', 'door', 'window'].includes(f.type) && [f.x, f.z, f.rotation, f.width, f.height].every(Number.isFinite) && f.width >= 0.25 && f.width <= 60 && f.height >= 0.3 && f.height <= 6 && (f.sillHeight === undefined || Number.isFinite(f.sillHeight)) && (f.wallId === undefined || typeof f.wallId === 'string') && (f.wallOffset === undefined || Number.isFinite(f.wallOffset)) && (f.thickness === undefined || (Number.isFinite(f.thickness) && f.thickness >= 0.02 && f.thickness <= 2)) && (f.style === undefined || (f.type === 'door' ? doorStyles : f.type === 'window' ? windowStyles : []).includes(f.style as never)) && (f.hinge === undefined || ['left', 'right'].includes(f.hinge)) && (f.swing === undefined || ['in', 'out'].includes(f.swing)))
 }
 
 // ── Sims-style wall building ─────────────────────────────────────────────

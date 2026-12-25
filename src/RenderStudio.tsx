@@ -5,8 +5,10 @@ import { ACESFilmicToneMapping, Euler, Matrix4, Vector3 } from 'three'
 import { DenoiseMaterial, WebGLPathTracer } from 'three-gpu-pathtracer'
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js'
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js'
-import { Architecture, FloorSurface } from './SceneEnvironment'
+import { Architecture, floorOf, FloorSurface } from './SceneEnvironment'
 import { ProductModel } from './App'
+import { roomsOf } from './homePlan'
+import { ownedProduct } from './ui'
 import { surfaceUrls } from './SurfaceMaterial'
 import { clamp, floorColors, getFloorRegions, overlaps, pointInPolygon, productById, wallEndpoints, wallThickness, type FloorRegion, type ProjectState, type RoomObject } from './editor'
 
@@ -274,7 +276,7 @@ function Interior({ project, ceiling }: { project: ProjectState; ceiling: boolea
     <directionalLight position={[-4, 8, -6]} intensity={2.8} color="#fff1db" castShadow shadow-mapSize={[2048, 2048]} shadow-camera-left={-12} shadow-camera-right={12} shadow-camera-top={12} shadow-camera-bottom={-12} shadow-normalBias={0.012} />
     <group name="formivo-room-model">
       {regions.map((region) => <group key={region.id}>
-        <FloorSurface region={region} color={floorColors[project.floorMaterial]} finish={project.floorMaterial} />
+        <FloorSurface region={region} color={floorColors[floorOf(project, region)]} finish={floorOf(project, region)} />
         {ceiling && <FloorSurface region={region} color="#eee9df" elevation={project.ceilingHeight} ceiling />}
       </group>)}
       <Architecture project={project} viewMode="3d" cutaway={false} selectedId={null} tool="render" onSelect={noop} onPlace={noop} onMoveEndpoint={noop} onMoveOpening={noop} onDragStart={noop} onDragEnd={noop} />
@@ -282,6 +284,7 @@ function Interior({ project, ceiling }: { project: ProjectState; ceiling: boolea
         const product = o.productId ? productById.get(o.productId) : null
         if (product) return <group key={o.id} position={[o.x, o.elevation ?? 0, o.z]} rotation={[0, o.rotation, 0]} scale={[o.mirrored ? -1 : 1, 1, 1]}><ProductModel product={product} variantId={o.variantId} /></group>
         if (!o.custom) return null
+        if (o.custom.category) return <group key={o.id} position={[o.x, o.elevation ?? 0, o.z]} rotation={[0, o.rotation, 0]}><ProductModel product={ownedProduct(o.custom)} /></group>
         return <group key={o.id} position={[o.x, o.elevation ?? 0, o.z]} rotation={[0, o.rotation, 0]} scale={[o.mirrored ? -1 : 1, 1, 1]}><RoundedBox position={[0, o.custom.height / 200, 0]} args={[o.custom.width / 100, o.custom.height / 100, o.custom.depth / 100]} radius={Math.min(0.035, o.custom.height / 400)} smoothness={2} castShadow receiveShadow><meshStandardMaterial color={o.custom.color} roughness={0.9} /></RoundedBox></group>
       })}
     </group>
@@ -294,12 +297,14 @@ function Interior({ project, ceiling }: { project: ProjectState; ceiling: boolea
   </>
 }
 
-export default function RenderStudio({ project, onClose }: { project: ProjectState; onClose: () => void }) {
+export default function RenderStudio({ project, walk = false, onClose }: { project: ProjectState; walk?: boolean; onClose: () => void }) {
   const [traced, setTraced] = useState(false)
-  const [walkthrough, setWalkthrough] = useState(false)
+  const [walkthrough, setWalkthrough] = useState(walk)
   const [exposure, setExposure] = useState(1.15)
   const [ceiling, setCeiling] = useState(true)
-  const [room, setRoom] = useState(0)
+  const rooms = useMemo(() => roomsOf(project), [project])
+  // Start in the living room, or else the largest room.
+  const [room, setRoom] = useState(() => Math.max(0, rooms.findIndex((item) => item === ([...rooms].sort((a, b) => Number(b.kind === 'living' || b.kind === 'studio') - Number(a.kind === 'living' || a.kind === 'studio') || b.area - a.area)[0]))))
   const [corner, setCorner] = useState(0)
   const [exportVersion, setExportVersion] = useState(0)
   const [modelExportVersion, setModelExportVersion] = useState(0)
@@ -353,7 +358,7 @@ export default function RenderStudio({ project, onClose }: { project: ProjectSta
     <footer className="render-controls">
       <div className="render-mode" role="group" aria-label="Visualization mode"><button aria-pressed={!walkthrough} onClick={() => chooseView(false)}>Studio</button><button aria-pressed={walkthrough} onClick={() => chooseView(true)}>Walk through</button></div>
       {!walkthrough && <div className="render-mode" role="group" aria-label="Render quality"><button aria-pressed={!traced} onClick={() => setTraced(false)}>Live preview</button><button aria-pressed={traced} onClick={() => setTraced(true)}>Path traced</button></div>}
-      <label>Room<select aria-label="Render room" value={room} onChange={(e) => setRoom(Number(e.target.value))}>{regions.map((r, i) => <option key={r.id} value={i}>Room {i + 1} · {r.area.toFixed(1)} m²</option>)}</select></label>
+      <label>Room<select aria-label="Render room" value={room} onChange={(e) => setRoom(Number(e.target.value))}>{rooms.map((r, i) => <option key={r.id} value={i}>{r.name} · {r.area.toFixed(1)} m²</option>)}</select></label>
       <label>{walkthrough ? 'Start corner' : 'Camera'}<select aria-label="Camera position" value={corner} onChange={(e) => setCorner(Number(e.target.value))}>{['South east', 'South west', 'North east', 'North west'].map((name, i) => <option key={name} value={i}>{name}</option>)}</select></label>
       <label>Exposure<input aria-label="Exposure" type="range" min="0.4" max="3" step="0.05" value={exposure} onChange={(e) => setExposure(Number(e.target.value))} /></label>
       <label className="render-ceiling"><input type="checkbox" checked={ceiling} onChange={(e) => setCeiling(e.target.checked)} /> Ceiling</label>

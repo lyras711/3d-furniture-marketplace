@@ -445,7 +445,7 @@ export default function Business() {
   return <div className="showcase b2b">
     <a className="s-skip" href="#main">{copy.skip}</a>
     <header className="s-header b2b-header">
-      <a className="s-wordmark" href="/" aria-label={copy.homeLabel}>formivo<span aria-hidden="true">✳</span></a>
+      <a className="s-wordmark" href="/for-business" aria-label={copy.homeLabel}>formivo<span aria-hidden="true">✳</span></a>
       <span className="b2b-audience">{copy.audience}</span>
       <nav className={menuOpen ? 's-nav s-nav-open' : 's-nav'} aria-label={copy.navigationLabel}>
         <a href="#why" onClick={closeMenu}>{copy.nav[0]}</a>
@@ -519,6 +519,6 @@ export default function Business() {
       <section className="b2b-final"><div className="b2b-final-top"><span className="b2b-section-index">{copy.final.topLine}</span><span aria-hidden="true">↙</span></div><h2>{copy.final.titleStart}<br /><em>{copy.final.titleEnd}</em></h2><div className="b2b-final-bottom"><p>{copy.final.descriptionStart}<br />{copy.final.descriptionEnd}</p><div><a className="s-button s-button-dark" href={contactHref}>{copy.final.contact} <Arrow diagonal /></a><a className="s-text-link" href="/planner">{copy.final.planner} <Arrow /></a></div></div></section>
     </main>
 
-    <footer className="b2b-footer"><a className="s-wordmark" href="/" aria-label={copy.homeLabel}>formivo<span aria-hidden="true">✳</span></a><p>{copy.footer.description.split('\n').map((line, index, lines) => <span key={line}>{line}{index < lines.length - 1 && <br />}</span>)}</p><div><a href="/planner">{copy.footer.planner} <span aria-hidden="true">↗</span></a><a href="#main">{copy.footer.backToTop} <span aria-hidden="true">↑</span></a><label className="b2b-language-picker" htmlFor="business-language"><span>{copy.footer.language}</span><select id="business-language" value={language} onChange={(event) => setLanguage(event.target.value as Language)}>{languageOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label></div><div className="b2b-footer-base"><span>© {new Date().getFullYear()} FORMIVO</span><span>{copy.footer.prototype}</span></div></footer>
+    <footer className="b2b-footer"><a className="s-wordmark" href="/for-business" aria-label={copy.homeLabel}>formivo<span aria-hidden="true">✳</span></a><p>{copy.footer.description.split('\n').map((line, index, lines) => <span key={line}>{line}{index < lines.length - 1 && <br />}</span>)}</p><div><a href="/planner">{copy.footer.planner} <span aria-hidden="true">↗</span></a><a href="#main">{copy.footer.backToTop} <span aria-hidden="true">↑</span></a><label className="b2b-language-picker" htmlFor="business-language"><span>{copy.footer.language}</span><select id="business-language" value={language} onChange={(event) => setLanguage(event.target.value as Language)}>{languageOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label></div><div className="b2b-footer-base"><span>© {new Date().getFullYear()} FORMIVO</span><span>{copy.footer.prototype}</span></div></footer>
   </div>
 }

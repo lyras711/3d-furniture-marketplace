@@ -4,12 +4,18 @@ import SurfaceMaterial from './SurfaceMaterial'
 const RenderStudio = lazy(() => import('./RenderStudio'))
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import { Edges, Html, Line, OrbitControls, PerspectiveCamera, RoundedBox, useGLTF, useTexture } from '@react-three/drei'
-import SceneEnvironment, { Architecture, BUILD_TOOLS, GRID_TOOLS, type BuildAction, type EditorLightingMode, type WallHit } from './SceneEnvironment'
+import SceneEnvironment, { Architecture, BUILD_TOOLS, DOLLHOUSE_CUT, GRID_TOOLS, type BuildAction, type EditorLightingMode, type WallHit } from './SceneEnvironment'
 import { wallsFromSketch } from './sketch'
 import MeasureRoom from './MeasureRoom'
 import AddItemSheet from './AddItemSheet'
 import OpeningOptions from './OpeningOptions'
-import { formatPrice, Icon, ProductThumb, type IconName } from './ui'
+import { formatPrice, Icon, ownedProduct, ProductThumb, type IconName } from './ui'
+import StartScreen, { type StartOption } from './StartScreen'
+import { CommandBar, RoomCard, SizeCheck, SpanEditor, type SpanTarget } from './EditorPanels'
+import { alternatives, applyCommand, parseCommand, replaceWith, styleOf, type HomeCommand, type HomeSentence } from './commands'
+import { furnishHome, roomObjects, styleById } from './furnish'
+import { buildHome, generateHome, homeArea, inRegion, moveWall, patchRoom, resizeHome, roomsOf, setSpan, spanAt } from './homePlan'
+import type { HomeResult } from './homeRead'
 import { analyzePlanFile, createProjectFromPlan, type PlanAnalysis, type PixelPoint, type PixelWall, type PixelOpening, type PlanCalibration, type PlanDetectionProvider } from './planImport'
 import { ACESFilmicToneMapping, CatmullRomCurve3, DoubleSide, Group, MOUSE, OrthographicCamera, PerspectiveCamera as ThreePerspectiveCamera, Plane, TOUCH, Vector3 } from 'three'
 import { activeTouchCount, angleStep, beyondSlop, cancelOnMultiTouch, classifyTwoFinger, fingerAngle, fingerMidpoint, fingerSpan, snapRotation, TAP_MAX_TRAVEL_PX, type ScreenPoint, type TwoFinger, type TwoFingerMode } from './gestures'
@@ -109,7 +115,7 @@ function PlanProbe({ viewMode }: { viewMode: ViewMode }) {
   return null
 }
 
-function CameraRig({ viewMode, cameraVersion, project, fitRooms, floorCount }: { viewMode: ViewMode; cameraVersion: number; project: ProjectState; fitRooms: boolean; floorCount: number }) {
+function CameraRig({ viewMode, cameraVersion, project, fitRooms, floorCount, stage, editing }: { stage: boolean; editing: boolean; viewMode: ViewMode; cameraVersion: number; project: ProjectState; fitRooms: boolean; floorCount: number }) {
   const { camera, size, controls, invalidate } = useThree()
   const latest = useRef(project)
   latest.current = project
@@ -125,11 +131,15 @@ function CameraRig({ viewMode, cameraVersion, project, fitRooms, floorCount }: {
     const targetY = viewMode === '2d' ? 0 : project.ceilingHeight * 0.24
     orbit?.target.set(cx, targetY, cz)
     if (camera instanceof ThreePerspectiveCamera) {
-      const distance = Math.max(9, Math.hypot(w, l) * 1.65)
+      // Fit the home's longest diagonal into the narrower side of the view; the start screen keeps space free for its text.
+      const wide = size.width >= 900, usable = stage && wide ? 0.62 : 1, aspect = size.width * usable / Math.max(1, size.height)
+      const distance = Math.max(stage ? 6 : 7.5, Math.hypot(w, l) * (stage && !wide ? 1.5 : 1.12) * Math.min(1.75, Math.max(1, 1.25 / aspect)))
       camera.fov = 50
       camera.aspect = size.width / Math.max(1, size.height)
       camera.position.set(cx + distance * 0.62, targetY + Math.max(project.ceilingHeight * 1.8, distance * 0.55), cz + distance * 0.78)
       camera.lookAt(cx, targetY, cz)
+      if (stage) camera.setViewOffset(size.width, size.height, wide ? -size.width * 0.2 : 0, wide ? 0 : -size.height * 0.33, size.width, size.height)
+      else camera.clearViewOffset()
       camera.updateProjectionMatrix()
     } else {
       camera.position.set(...(viewMode === '2d' ? [cx, 12, cz + 0.001] : [cx + 8, 7.5 + targetY, cz + 10]) as [number, number, number])
@@ -137,11 +147,13 @@ function CameraRig({ viewMode, cameraVersion, project, fitRooms, floorCount }: {
       const cam = camera as OrthographicCamera
       if (roomFit) {
         // Desktop keeps the right-hand strip free for the inspector card and shifts the room left; vertical margins clear the mobile top buttons and bottom bar.
-        const inspector = size.width >= 760 ? 380 : 0
-        cam.zoom = clamp(Math.min(Math.max(120, size.width - 48 - inspector) / (w + 1), Math.max(120, size.height - 190) / (l + 1)), 1, 250)
+        const inspector = size.width >= 760 && !editing ? 380 : 0, dock = size.width >= 760 ? 40 : 30
+        cam.zoom = clamp(Math.min(Math.max(120, size.width - (inspector ? 110 : 48) - inspector) / (w + 1), Math.max(120, size.height - 230) / (l + 1)), 1, 250)
         const shift = inspector / 2 / cam.zoom
         camera.position.x += shift
-        orbit?.target.set(cx + shift, targetY, cz)
+        // The controls at the bottom are taller than those at the top.
+        camera.position.z += dock / cam.zoom
+        orbit?.target.set(cx + shift, targetY, cz + dock / cam.zoom)
       } else {
       const spanX = viewMode === '2d' ? project.width + 1.2 : (w + l) * 0.8 + 1
       const spanY = viewMode === '2d' ? project.length + 1.8 : (w + l) * 0.46 + project.ceilingHeight * 0.85 + 0.8
@@ -151,7 +163,21 @@ function CameraRig({ viewMode, cameraVersion, project, fitRooms, floorCount }: {
     }
     orbit?.update()
     invalidate()
-  }, [camera, controls, size.width, size.height, cameraVersion, viewMode, project.width, project.length, project.ceilingHeight, invalidate, fitRooms, floorCount])
+  }, [camera, controls, size.width, size.height, cameraVersion, viewMode, project.width, project.length, project.ceilingHeight, invalidate, fitRooms, floorCount, stage, editing])
+  return null
+}
+/** Turns the view slowly around the home on the start screen. */
+function SlowTurn() {
+  const { camera, controls, invalidate } = useThree()
+  useFrame((_, delta) => {
+    const target = (controls as unknown as { target: Vector3 } | null)?.target
+    if (!target) return
+    const angle = Math.min(delta, 0.05) * 0.07, x = camera.position.x - target.x, z = camera.position.z - target.z
+    camera.position.x = target.x + x * Math.cos(angle) - z * Math.sin(angle)
+    camera.position.z = target.z + x * Math.sin(angle) + z * Math.cos(angle)
+    camera.lookAt(target)
+    invalidate()
+  })
   return null
 }
 
@@ -383,6 +409,10 @@ export function ProductModel({ product, variantId }: { product: Product; variant
     <mesh position={[0, height * 0.42, depth / 2 + 0.002]}><planeGeometry args={[width - 0.16, (height - 0.16) * 0.42]} /><meshStandardMaterial color={product.tone} roughness={0.85} /></mesh>
     <mesh position={[0, height * 0.68, depth / 2 + 0.002]}><planeGeometry args={[width - 0.16, (height - 0.16) * 0.38]} /><meshStandardMaterial color="#c9d3cf" roughness={0.85} /></mesh>
   </group>
+  if (product.category === 'Mirror' && Math.abs(width / height - 1) > 0.05) return <group>
+    <RoundedBox args={[width, height, depth]} radius={0.008} smoothness={2} position={[0, height / 2, 0]} castShadow receiveShadow><meshStandardMaterial color={product.accent} roughness={0.35} metalness={0.7} /></RoundedBox>
+    <mesh position={[0, height / 2, depth / 2 + 0.001]}><planeGeometry args={[width - 0.03, height - 0.03]} /><meshStandardMaterial color="#cfd8da" roughness={0.08} metalness={0.6} /></mesh>
+  </group>
   if (product.category === 'Mirror') return <group position={[0, height / 2, 0]} rotation={[Math.PI / 2, 0, 0]}>
     <mesh castShadow receiveShadow><cylinderGeometry args={[width / 2, width / 2, depth, 64]} /><meshStandardMaterial color={product.accent} roughness={0.35} metalness={0.7} /></mesh>
     <mesh position={[0, depth / 2 + 0.001, 0]} rotation={[-Math.PI / 2, 0, 0]}><circleGeometry args={[width / 2 - 0.025, 64]} /><meshStandardMaterial color={product.tone} roughness={0.04} metalness={1} /></mesh>
@@ -444,7 +474,9 @@ function FurnitureObject({
   viewMode,
   selectable,
   cutaway,
+  dollhouse,
 }: {
+  dollhouse: boolean
   cutaway: boolean
   selectable: boolean
   viewMode: ViewMode
@@ -465,7 +497,7 @@ function FurnitureObject({
     const group = groupRef.current
     if (!group) return
     const behind = cutaway && wallMounted && viewMode === '3d' && (camera.position.x - object.x) * Math.sin(object.rotation) + (camera.position.z - object.z) * Math.cos(object.rotation) < 0
-    group.visible = !behind
+    group.visible = !behind && !(dollhouse && !selected && viewMode === '3d' && elevation > DOLLHOUSE_CUT - 0.25)
   })
   const width = item.width / 100, depth = item.depth / 100, height = item.height / 100
   // In 3D, wall items drag on their wall's vertical plane (along and up/down); everything else drags on the floor.
@@ -526,7 +558,7 @@ function FurnitureObject({
       }}
       onPointerUp={finish} onPointerCancel={finish}
     >
-      {viewMode === '2d' ? <mesh position={[0, item.category === 'Rug' ? 0.015 : wallMounted || ceilingHung ? 0.13 : 0.06, wallMounted ? Math.max(0, 0.08 - depth) / 2 : 0]}><boxGeometry args={[width, 0.02, wallMounted ? Math.max(depth, 0.08) : depth]} /><meshBasicMaterial color={item.tone} transparent opacity={item.category === 'Rug' ? 0.4 : ceilingHung ? 0.5 : 0.9} /><Edges color={selected ? '#507759' : '#8f9788'} lineWidth={1} /></mesh> : product ? <Suspense fallback={<FurnitureLoading width={width} depth={depth} color={item.tone} />}><ProductModel product={product} variantId={object.variantId} /></Suspense> : <RoundedBox position={[0, height / 2, 0]} args={[width, height, depth]} radius={Math.min(0.035, height / 4)} smoothness={2} castShadow receiveShadow><meshStandardMaterial color={item.tone} roughness={0.9} /></RoundedBox>}
+      {viewMode === '2d' ? <mesh position={[0, item.category === 'Rug' ? 0.015 : wallMounted || ceilingHung ? 0.13 : 0.06, wallMounted ? Math.max(0, 0.08 - depth) / 2 : 0]}><boxGeometry args={[width, 0.02, wallMounted ? Math.max(depth, 0.08) : depth]} /><meshBasicMaterial color={item.tone} transparent opacity={item.category === 'Rug' ? 0.4 : ceilingHung ? 0.5 : 0.9} /><Edges color={selected ? '#507759' : '#8f9788'} lineWidth={1} /></mesh> : product ? <Suspense fallback={<FurnitureLoading width={width} depth={depth} color={item.tone} />}><ProductModel product={product} variantId={object.variantId} /></Suspense> : object.custom?.category ? <ProductModel product={ownedProduct(object.custom)} /> : <RoundedBox position={[0, height / 2, 0]} args={[width, height, depth]} radius={Math.min(0.035, height / 4)} smoothness={2} castShadow receiveShadow><meshStandardMaterial color={item.tone} roughness={0.9} /></RoundedBox>}
       {object.inBasket && <Html position={[0, (viewMode === '3d' ? height : 0.1) + 0.14, 0]} center zIndexRange={[4, 0]} style={{ pointerEvents: 'none' }}><span className="basket-badge" title="In basket"><Icon name="shopping" size={13} /></span></Html>}
       {selected && <>
         <Line points={[[-width / 2 - 0.04, 0.045, -depth / 2 - 0.04], [width / 2 + 0.04, 0.045, -depth / 2 - 0.04], [width / 2 + 0.04, 0.045, depth / 2 + 0.04], [-width / 2 - 0.04, 0.045, depth / 2 + 0.04], [-width / 2 - 0.04, 0.045, -depth / 2 - 0.04]]} color="#517e68" lineWidth={2} raycast={() => null} />
@@ -556,8 +588,10 @@ function RoomScene({
   onDragCancel,
   addPoint,
   onAddAt,
+  stage, editing, onMoveWall, onSelectRoom, selectedRoomId, children,
   snap, wallSnap, lightingMode, onDropProduct, onBuild, sketch, onErase, onEditLength, onMoveEndpoint, onMoveOpening,
 }: {
+  stage: boolean; editing: boolean; onMoveWall: (id: string, delta: number) => void; onSelectRoom: (id: string) => void; selectedRoomId: string | null; children?: ReactNode
   onDragCancel: () => void
   addPoint: Point | null
   onAddAt: (x: number, z: number) => void
@@ -588,7 +622,10 @@ function RoomScene({
   onDragStart: (id: string) => void
   onDragEnd: () => void
 }) {
-  const floorCount = useMemo(() => getFloorRegions(project.features).length, [project.features])
+  const regions = useMemo(() => getFloorRegions(project.features), [project.features]), floorCount = regions.length
+  // Wall items on walls between rooms sit above the dollhouse cut, so they are hidden with the wall's upper part.
+  const innerWalls = useMemo(() => new Set(wallsTransparent && regions.length > 1 ? project.features.filter((wall) => wall.type === 'wall' && [1, -1].every((side) => regions.some((region) => inRegion({ x: wall.x + Math.sin(wall.rotation) * 0.15 * side, z: wall.z + Math.cos(wall.rotation) * 0.15 * side }, region)))).map((wall) => wall.id) : []), [wallsTransparent, regions, project.features])
+  const turning = stage && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
   // Build tools draw with one finger / the left button, so the camera turns with two fingers / the right button instead.
   const building = BUILD_TOOLS.includes(activeTool)
   return (
@@ -597,12 +634,14 @@ function RoomScene({
       gl={{ antialias: true, toneMapping: ACESFilmicToneMapping }} onPointerMissed={() => { if (!draggingId && activeTool === 'select') onClearSelection() }}>
       {viewMode === '3d' && <PerspectiveCamera makeDefault position={[8, 8, 10]} fov={50} near={0.03} far={150} />}
       <OrbitControls makeDefault enabled={!draggingId} enableRotate={viewMode === '3d' && (activeTool === 'select' || building)} enableDamping dampingFactor={0.12} minDistance={0.2} maxDistance={100} minZoom={1} maxZoom={250} minPolarAngle={viewMode === '2d' ? 0 : 0.1} maxPolarAngle={Math.PI / 2.1} mouseButtons={building ? viewMode === '3d' ? { LEFT: NO_ACTION as MOUSE, MIDDLE: MOUSE.PAN, RIGHT: MOUSE.ROTATE } : { LEFT: NO_ACTION as MOUSE, MIDDLE: MOUSE.DOLLY, RIGHT: MOUSE.PAN } : { LEFT: MOUSE.ROTATE, MIDDLE: MOUSE.DOLLY, RIGHT: MOUSE.PAN }} touches={{ ONE: building ? NO_ACTION as TOUCH : viewMode === '2d' && activeTool === 'select' ? TOUCH.PAN : TOUCH.ROTATE, TWO: building && viewMode === '3d' ? TOUCH.DOLLY_ROTATE : TOUCH.DOLLY_PAN }} />
-      <CameraRig project={project} viewMode={viewMode} cameraVersion={cameraVersion} fitRooms={!GRID_TOOLS.includes(activeTool) && floorCount > 0} floorCount={floorCount} />
+      <CameraRig project={project} viewMode={viewMode} cameraVersion={cameraVersion} fitRooms={!GRID_TOOLS.includes(activeTool) && floorCount > 0} floorCount={floorCount} stage={stage} editing={editing} />
+      {turning && <SlowTurn />}
       <PlanProbe viewMode={viewMode} />
-      <SceneEnvironment project={project} viewMode={viewMode} gridVisible={gridVisible} tool={activeTool} snap={snap} wallSnap={wallSnap} lightingMode={lightingMode} onClear={onClearSelection} onPlace={onPlaceFeature} onDrop={onDropProduct} onBuild={onBuild} sketch={sketch} onAddAt={onAddAt} />
+      <SceneEnvironment project={project} viewMode={viewMode} gridVisible={gridVisible} tool={activeTool} snap={snap} wallSnap={wallSnap} lightingMode={lightingMode} onClear={onClearSelection} onPlace={onPlaceFeature} onDrop={onDropProduct} onBuild={onBuild} sketch={sketch} onAddAt={onAddAt} onSelectRoom={onSelectRoom} selectedRoomId={selectedRoomId} showRooms={!stage} editing={editing} />
       {addPoint && <mesh position={[addPoint.x, 0.03, addPoint.z]} rotation={[-Math.PI / 2, 0, 0]} raycast={() => null}><ringGeometry args={[0.16, 0.24, 40]} /><meshBasicMaterial color="#2f5d46" transparent opacity={0.85} /></mesh>}
 
-      <Architecture project={project} viewMode={viewMode} cutaway={wallsTransparent} selectedId={selectedFeatureId} tool={activeTool} onSelect={onSelectFeature} onPlace={onPlaceFeature} onMoveEndpoint={onMoveEndpoint} onMoveOpening={onMoveOpening} lightingMode={lightingMode} onDragStart={onDragStart} onDragEnd={onDragEnd} onDragCancel={onDragCancel} onErase={onErase} onEditLength={onEditLength} />
+      <Architecture project={project} viewMode={viewMode} cutaway={wallsTransparent} selectedId={selectedFeatureId} tool={activeTool} onSelect={onSelectFeature} onPlace={onPlaceFeature} onMoveEndpoint={onMoveEndpoint} onMoveOpening={onMoveOpening} lightingMode={lightingMode} onDragStart={onDragStart} onDragEnd={onDragEnd} onDragCancel={onDragCancel} onErase={onErase} onEditLength={onEditLength} editing={editing} onMoveWall={onMoveWall} />
+      {children}
       {project.objects.map((object) => {
         const product = object.productId ? productById.get(object.productId) ?? null : null
         if (!product && !object.custom) return null
@@ -620,6 +659,7 @@ function RoomScene({
             onDragEnd={onDragEnd}
             onDragCancel={onDragCancel}
             cutaway={wallsTransparent}
+            dollhouse={Boolean(object.wallId && innerWalls.has(object.wallId))}
           />
         )
       })}
@@ -644,10 +684,10 @@ function rectangleWalls(width: number, length: number, height: number): RoomFeat
   return corners.map((point, index) => wallFromPoints(makeId('wall'), point, corners[(index + 1) % corners.length], height))
 }
 
-function PanelHeader({ step, title, intro, onCollapse }: { step: number; title: string; intro: string; onCollapse?: () => void }) {
+function PanelHeader({ title, intro, onCollapse }: { title: string; intro: string; onCollapse?: () => void }) {
   return <div className="panel-header">
-    <div><span className="step-kicker">Step {step} of 3</span><h1>{title}</h1><p>{intro}</p></div>
-    {onCollapse && <button className="icon-button panel-collapse-button" onClick={onCollapse} title="Hide panel" aria-label="Hide panel"><Icon name="panel" /></button>}
+    <div><h1>{title}</h1><p>{intro}</p></div>
+    {onCollapse && <button className="icon-button panel-collapse-button" onClick={onCollapse} title="Close panel" aria-label="Hide panel"><Icon name="close" /></button>}
   </div>
 }
 
@@ -668,7 +708,7 @@ function RoomPanel({ project, floors, activeTool, onTool, onPatch, onQuickRoom, 
   const submitQuickRoom = (event: FormEvent) => { event.preventDefault(); onQuickRoom(Number(width), Number(length)) }
   return <>
     <div className="panel-scroll">
-      <PanelHeader step={1} title="Build your room" intro="Outline your walls, then add doors and windows. Everything stays editable." onCollapse={onCollapse} />
+      <PanelHeader title="Build your room" intro="Outline your walls, then add doors and windows. Everything stays editable." onCollapse={onCollapse} />
       {!walls && <section className="panel-card quick-room">
         <button type="button" className="measure-start" onClick={onMeasure}><Icon name="wall" size={20} /><span><strong>Measure your room</strong><small>Walk around and measure wall by wall, with your phone camera or a tape. We build the walls.</small></span><Icon name="arrow" size={14} /></button>
         <div className="panel-card-title"><strong>Start from a rectangle</strong><span>Enter the inside size of your room</span></div>
@@ -706,24 +746,31 @@ function RoomPanel({ project, floors, activeTool, onTool, onPatch, onQuickRoom, 
       </details>
       <div className="panel-links"><button type="button" className="ghost-button" onClick={onNewProject}><Icon name="plus" /> New project</button>{walls > 0 && <><button type="button" className="ghost-button" onClick={onMeasure}><Icon name="wall" /> Measure a new room</button><button type="button" className="ghost-button" onClick={onImport}><Icon name="upload" /> Import a plan</button></>}</div>
     </div>
-    <div className="panel-footer"><button type="button" className="primary-button wide" disabled={!floors.length} onClick={onNext}>{floors.length ? 'Next: furnish your room' : 'Close your walls to continue'} <Icon name="arrow" /></button></div>
+    <div className="panel-footer"><button type="button" className="primary-button wide" disabled={!floors.length} onClick={onNext}>{floors.length ? 'Add furniture' : 'Close your walls to continue'} <Icon name="arrow" /></button></div>
   </>
 }
 
 function ReviewPanel({ project, total, basketCount, warnings, onSelect, onToggle, onAddAll, onShopping, onExport, onRender, onShare, canRender, onCollapse }: {
   project: ProjectState; total: number | null; basketCount: number; warnings: { id: string; message: string }[]
-  onSelect: (id: string) => void; onToggle: (id: string) => void; onAddAll: () => void; onShopping: () => void; onExport: () => void; onRender: () => void; onShare: () => void; canRender: boolean; onCollapse?: () => void
+  onSelect: (id: string) => void; onToggle: (id: string) => void; onAddAll: (ids?: string[]) => void; onShopping: () => void; onExport: () => void; onRender: () => void; onShare: () => void; canRender: boolean; onCollapse?: () => void
 }) {
   const items = project.objects.map((object) => ({ object, product: object.productId ? productById.get(object.productId) ?? null : null, shape: roomItemShape(object) })).filter((item) => item.shape)
   const catalogItems = items.filter((item) => item.product)
+  const rooms = roomsOf(project).map((room) => ({ id: room.id, name: room.name, ids: new Set(roomObjects(project, room).map((object) => object.id)) }))
+  const roomed = new Set(rooms.flatMap((room) => [...room.ids]))
+  const groups = [...rooms.map((room) => ({ ...room, items: items.filter((item) => room.ids.has(item.object.id)) })), { id: 'other', name: 'Outside your rooms', items: items.filter((item) => !roomed.has(item.object.id)) }].filter((group) => group.items.length)
   return <>
     <div className="panel-scroll">
-      <PanelHeader step={3} title="Review & shop" intro="Choose what you want to buy. Formivo checks availability with each shop before anything is ordered." onCollapse={onCollapse} />
+      <PanelHeader title="Review & shop" intro="Choose what you want to buy. Formivo checks availability with each shop before anything is ordered." onCollapse={onCollapse} />
       <div className="summary-cards"><div><strong>{items.length}</strong><span>In your room</span></div><div><strong>{basketCount}</strong><span>In basket</span></div><div><strong>{formatPrice(total)}</strong><span>Estimate</span></div></div>
       <section className="panel-section">
-        <div className="section-title"><span>Items in your room</span>{catalogItems.some((item) => !item.object.inBasket) && <button type="button" className="text-button" onClick={onAddAll} aria-label="Add all products to basket">Add all</button>}</div>
-        {items.length === 0 ? <p className="empty-note">Nothing placed yet. Head back to Furnish to add pieces.</p> : <ul className="review-list">
-          {items.map(({ object, product, shape }) => {
+        <div className="section-title"><span>Items in your room</span>{catalogItems.some((item) => !item.object.inBasket) && <button type="button" className="text-button" onClick={() => onAddAll()} aria-label="Add all products to basket">Add all</button>}</div>
+        {items.length === 0 ? <p className="empty-note">Nothing placed yet. Open Furniture to add pieces.</p> : groups.map((group) => {
+          const open = group.items.filter((item) => item.product && !item.object.inBasket)
+          return <div className="review-room" key={group.id}>
+            {groups.length > 1 && <div className="review-room-title"><strong>{group.name}</strong>{open.length > 0 ? <button type="button" className="text-button" aria-label={`Add everything in ${group.name} to basket`} onClick={() => onAddAll(open.map((item) => item.object.id))}>Add room</button> : group.items.some((item) => item.product) && <span className="muted">In basket</span>}</div>}
+            <ul className="review-list">
+          {group.items.map(({ object, product, shape }) => {
             const variant = product?.variants?.find((candidate) => candidate.id === object.variantId)
             return <li key={object.id} className="review-item">
               <button type="button" className="review-item-main" onClick={() => onSelect(object.id)} title={`Select ${shape!.name}`}>
@@ -733,7 +780,9 @@ function ReviewPanel({ project, total, basketCount, warnings, onSelect, onToggle
               {product ? <button type="button" className={`basket-toggle ${object.inBasket ? 'basket-toggle-on' : ''}`} aria-pressed={Boolean(object.inBasket)} aria-label={object.inBasket ? `Remove ${shape!.name} from basket` : `Add ${shape!.name} to basket`} onClick={() => onToggle(object.id)}>{object.inBasket ? <><Icon name="check" size={14} /> In basket</> : <><Icon name="plus" size={14} /> Add</>}</button> : <span className="review-tag">Owned</span>}
             </li>
           })}
-        </ul>}
+            </ul>
+          </div>
+        })}
       </section>
       <section className="panel-section">
         <div className="section-title"><span>Space check</span><span className={`check-pill ${warnings.length ? 'check-pill-warning' : ''}`}>{warnings.length ? `${warnings.length} to review` : 'All clear'}</span></div>
@@ -1144,14 +1193,20 @@ function App() {
     if (before) { projectRef.current = before; renderProject(before) }
     setDraggingId(null)
   }
-  const [renderOpen, setRenderOpen] = useState(false)
+  const [renderOpen, setRenderOpen] = useState<false | 'photo' | 'walk'>(false)
+  const [sentence, setSentence] = useState<HomeSentence>({ bedrooms: 2, area: 82, furnished: true, style: 'warm-minimal' })
+  const [startOpen, setStartOpen] = useState(false), [startFiles, setStartFiles] = useState<File[]>()
+  const [editing, setEditing] = useState(false), [span, setSpanTarget] = useState<SpanTarget | null>(null)
+  const [roomId, setRoomId] = useState<string | null>(null), [scopeId, setScopeId] = useState<string | null>(null)
+  const [sizeCheck, setSizeCheck] = useState<string | null>(null)
+  const look = useRef(0)
   const [viewMode, setViewMode] = useState<ViewMode>(() => project.features.length ? '3d' : '2d')
-  const [activeTool, setActiveTool] = useState<Tool>(() => project.features.length ? 'select' : 'wall')
+  const [activeTool, setActiveTool] = useState<Tool>('select')
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [selectedFeatureId, setSelectedFeatureId] = useState<string | null>(null)
   const [draggingId, setDraggingId] = useState<string | null>(null)
-  const [gridVisible, setGridVisible] = useState(true)
+  const [gridVisible, setGridVisible] = useState(false)
   const [snap, setSnap] = useState(true)
   const [wallSnap, setWallSnap] = useState(true)
   const [dragProduct, setDragProduct] = useState<string | null>(null)
@@ -1179,36 +1234,42 @@ function App() {
   const [twistLabel, setTwistLabel] = useState<(ScreenPoint & { degrees: number }) | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
   const [addOpen, setAddOpen] = useState(false)
-  const [welcomeDismissed, setWelcomeDismissed] = useState(false)
+  const [welcomeDismissed, setWelcomeDismissed] = useState(() => window.location.hash.startsWith('#project='))
   const compact = useCompactLayout()
   const [step, setStep] = useState<Step>(() => getFloorRegions(project.features).length ? 'furnish' : 'room')
-  const [panelOpen, setPanelOpen] = useState(() => !window.matchMedia(COMPACT_QUERY).matches)
+  const [panelOpen, setPanelOpen] = useState(false)
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [viewMenuOpen, setViewMenuOpen] = useState(false)
   const [projectName, setProjectName] = useState(project.name)
   const canUndo = history.current.past.length > 0 || (activeTool === 'sketch' && sketchStrokes.length > 0)
   const canRedo = history.current.future.length > 0 || (activeTool === 'sketch' && sketchRedo.current.length > 0)
   useEffect(() => setProjectName(project.name), [project.name])
-  useEffect(() => { setPanelOpen(!compact); setDetailsOpen(false) }, [compact])
+  useEffect(() => { setPanelOpen(false); setDetailsOpen(false) }, [compact])
   useEffect(() => { if (compact ? !addOpen : !panelOpen || step !== 'furnish') setAddPoint(null) }, [compact, addOpen, panelOpen, step])
   useEffect(() => { if (!compact) { setMenuOpen(false); setAddOpen(false) } }, [compact])
   useEffect(() => { if (!addOpen) setTargetWallId(null) }, [addOpen])
+  const showStart = startOpen || (!project.features.length && !welcomeDismissed && !needsRecovery)
   const modalOpen = Boolean(shoppingOpen || newProjectOpen || requestOpen || importOpen || customItemOpen || measureOpen || lengthWallId)
   const openStep = (next: Step) => {
-    if (compact && panelOpen && step === next) { setPanelOpen(false); return }
+    if (panelOpen && step === next) { setPanelOpen(false); return }
+    setEditing(false); setSpanTarget(null); setRoomId(null)
     setStep(next); setPanelOpen(true); setDetailsOpen(false); setViewMenuOpen(false)
     if (next !== 'room' && activeTool !== 'select') setActiveTool('select')
   }
   const chooseTool = (tool: Tool) => {
     clearSelection(); setActiveTool(tool); setViewMenuOpen(false); setHangItem(null)
+    if (tool !== 'select') setEditing(tool !== 'sketch')
+    setStartOpen(false)
     if (tool !== 'sketch') { setSketchStrokes([]); sketchRedo.current = [] }
     if (tool === 'sketch') setViewMode('2d')
     if (BUILD_TOOLS.includes(tool)) setWelcomeDismissed(true)
     if (compact) { setPanelOpen(false); setMenuOpen(false); setAddOpen(false) }
   }
+  const startEditing = () => { setNotice(''); chooseTool('select'); setEditing(true); setViewMode('2d'); setPanelOpen(false) }
+  const stopEditing = () => { chooseTool('select'); setEditing(false) }
   const openMobilePanel = (next: Step) => { setMenuOpen(false); setAddOpen(false); setDetailsOpen(false); setStep(next); setPanelOpen(true) }
   const openAddSheet = (wallId?: string) => {
-    if (!project.features.length) { setWelcomeDismissed(false); return }
+    if (!project.features.length) { setWelcomeDismissed(false); setStartOpen(true); return }
     if (!floors.length) { setNotice('Finish your walls first: tap the first corner again to close the room.'); return }
     clearSelection(); setMenuOpen(false); setPanelOpen(false); setAddOpen(true); setHangItem(null); setTargetWallId(wallId ?? null)
   }
@@ -1301,11 +1362,9 @@ function App() {
   const selectedCanMirror = Boolean(selectedProduct && /^(Corner sofa|Modular sofa)$/i.test(selectedProduct.category))
   const selectedFeature = project.features.find((feature) => feature.id === selectedFeatureId) ?? null
   const similarProducts = useMemo(() => {
-    if (!selectedProduct) return []
-    const sofaFamily = /sofa/i.test(selectedProduct.category)
-    return products.filter((product) => product.id !== selectedProduct.id && (product.category === selectedProduct.category || (sofaFamily && /sofa/i.test(product.category))))
-      .sort((a, b) => Number(b.category === selectedProduct.category) - Number(a.category === selectedProduct.category)).slice(0, 4)
-  }, [products, selectedProduct])
+    const shape = selectedObject && roomItemShape(selectedObject)
+    return shape && (selectedProduct || selectedCustom?.category) ? alternatives(products, shape.category, shape.width, selectedProduct?.id).slice(0, 8) : []
+  }, [products, selectedProduct, selectedCustom, selectedObject])
   const filteredProducts = useMemo(() => {
     const query = search.trim().toLowerCase()
     return products.filter((product) => (category === 'All' || product.group === category) && (retailer === 'All' || product.retailer === retailer) && (!query || `${product.name} ${product.brand} ${product.category} ${product.retailer} ${product.sku || ''}`.toLowerCase().includes(query))).sort((a, b) => sort === 'price-low' ? (a.price ?? Infinity) - (b.price ?? Infinity) : sort === 'price-high' ? (b.price ?? -Infinity) - (a.price ?? -Infinity) : 0)
@@ -1331,9 +1390,12 @@ function App() {
   const itemCount = project.objects.filter((object) => object.inBasket && object.productId).length
   const warnings = useMemo(() => placementWarnings(project), [project])
   const floors = useMemo(() => getFloorRegions(project.features), [project.features])
+  const rooms = useMemo(() => roomsOf(project, floors), [project, floors])
+  const selectedRoom = rooms.find((room) => room.id === roomId) ?? null
   const floorArea = floors.reduce((sum, region) => sum + region.area, 0)
 
   const clearSelection = () => {
+    setSpanTarget(null); setRoomId(null)
     setSelectedId(null)
     setSelectedIds([])
     setSelectedFeatureId(null)
@@ -1341,6 +1403,7 @@ function App() {
   }
 
   const selectObject = (id: string, extend = false) => {
+    setSpanTarget(null); setRoomId(null); setEditing(false)
     const nextIds = extend ? [...new Set([...selectedIds, id])] : [id]
     setSelectedId(id)
     setSelectedIds(nextIds)
@@ -1350,6 +1413,7 @@ function App() {
   }
 
   const selectFeature = (id: string) => {
+    setSpanTarget(null); setRoomId(null)
     setSelectedFeatureId(id)
     setSelectedId(null)
     setSelectedIds([])
@@ -1384,6 +1448,7 @@ function App() {
   const tapFeature = (id: string, point?: Point, face?: 1 | -1) => {
     const feature = projectRef.current.features.find((candidate) => candidate.id === id)
     if (hangItem && feature) { hangNewItem(hangItem, feature.type === 'wall' ? feature.id : feature.wallId, point, face); return }
+    if (editing && feature?.type === 'wall' && point) { clearSelection(); setSpanTarget({ wallId: id, span: spanAt(projectRef.current, feature, point) }); return }
     selectFeature(id)
   }
 
@@ -1525,10 +1590,10 @@ function App() {
     if (!product) return
     const current = projectRef.current, previous = current.objects.find((object) => object.id === selectedObject.id)
     if (!previous) return
-    const swapped = { ...previous, productId, variantId: product.variants?.[0]?.id, mirrored: /^(Corner sofa|Modular sofa)$/i.test(product.category) ? previous.mirrored : undefined }
-    const replacement = isWallMounted(swapped) ? hangOnWall(swapped, current) ?? swapped : swapped
-    setProject({ ...current, objects: current.objects.map((object) => object.id === previous.id ? replacement : object) })
-    setNotice(fitsFloor(replacement, current) ? `${product.name} replaced in place` : `${product.name} replaced in place; its new dimensions may not fit the room.`)
+    const next = replaceWith(current, previous, product)
+    if (!next) { setNotice(`${product.name} is too big for this spot. Move the current piece first, or add it somewhere else.`); return }
+    setProject(next)
+    setNotice(`${product.name} replaced in place`)
   }
 
   const toggleBasket = () => {
@@ -1721,7 +1786,7 @@ function App() {
     if (next === current) return
     const closesRoom = getFloorRegions(next.features).length > getFloorRegions(current.features).length
     if (closesRoom) setNotice(compact ? 'Room finished. Tap a wall to add a door or window, or tap Add furniture.' : 'Room enclosed. Your floor is ready to furnish.')
-    if (closesRoom && compact) setActiveTool('select')
+    if (closesRoom && compact) { setActiveTool('select'); setEditing(false) }
     setProject(next)
   }
   const finishSketch = () => {
@@ -1736,11 +1801,11 @@ function App() {
   const eraseFeature = (id: string) => setProject((current) => refreshOpenings({ ...current, features: current.features.filter((feature) => feature.id !== id && feature.wallId !== id) }))
   useEffect(() => {
     const handleKey = (event: KeyboardEvent) => {
-      if (renderOpen || (event.target as HTMLElement).closest('input, textarea, select, [contenteditable="true"]') || shoppingOpen || requestOpen || newProjectOpen || importOpen || customItemOpen || measureOpen || lengthWallId) return
-      if (event.key === 'Escape') { clearSelection(); setActiveTool('select'); setHangItem(null); setSketchStrokes([]); sketchRedo.current = []; endDrag(); return }
+      if (renderOpen || showStart || (event.target as HTMLElement).closest('input, textarea, select, [contenteditable="true"]') || shoppingOpen || requestOpen || newProjectOpen || importOpen || customItemOpen || measureOpen || lengthWallId) return
+      if (event.key === 'Escape') { if (activeTool === 'select' && !span) setEditing(false); clearSelection(); setActiveTool('select'); setHangItem(null); setSketchStrokes([]); sketchRedo.current = []; endDrag(); return }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') { event.preventDefault(); event.shiftKey ? redo() : undo(); return }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') { event.preventDefault(); saveProject(); return }
-      if (event.key === '/') { event.preventDefault(); setStep('furnish'); setPanelOpen(true); requestAnimationFrame(() => document.querySelector<HTMLInputElement>('.search-field input')?.focus()); return }
+      if (event.key === '/') { event.preventDefault(); document.querySelector<HTMLInputElement>('.command input')?.focus(); return }
       if (selectedFeatureId && (event.key === 'Delete' || event.key === 'Backspace')) { event.preventDefault(); deleteFeature(); return }
       const shortcut = !event.metaKey && !event.ctrlKey && !event.altKey ? ({ v: 'select', w: 'wall', b: 'room', e: 'erase', d: 'door', n: 'window' } as Record<string, Tool>)[event.key.toLowerCase()] : undefined
       if (shortcut) { chooseTool(shortcut); return }
@@ -1776,13 +1841,12 @@ function App() {
     setProject(nextProject)
     clearSelection()
     setNewProjectOpen(null)
-    setViewMode('2d')
     const enclosed = getFloorRegions(nextProject.features).length > 0
-    setActiveTool(enclosed ? 'select' : 'wall')
+    setViewMode(enclosed ? '3d' : '2d')
+    setActiveTool('select'); setEditing(false); setPanelOpen(false); setStartOpen(false); setSizeCheck(null)
     setStep(enclosed ? 'furnish' : 'room')
-    if (!nextProject.features.length) setWelcomeDismissed(false)
+    setWelcomeDismissed(true)
     setMenuOpen(false); setAddOpen(false)
-    setGridVisible(true)
     setCameraVersion((value) => value + 1)
   }
 
@@ -1790,7 +1854,7 @@ function App() {
     if (![width, length].every((value) => Number.isFinite(value) && value >= 1 && value <= 38)) { setNotice('Enter a width and length between 1 and 38 m.'); return }
     const w = Math.round(width * 20) / 20, l = Math.round(length * 20) / 20
     setProject((current) => ({ ...current, width: Math.max(current.width, Math.ceil(w + 2)), length: Math.max(current.length, Math.ceil(l + 2)), features: rectangleWalls(w, l, current.ceilingHeight) }))
-    clearSelection(); setActiveTool('select'); setCameraVersion((value) => value + 1)
+    clearSelection(); setActiveTool('select'); setViewMode('3d'); setPanelOpen(false); setCameraVersion((value) => value + 1)
     if (compact) setPanelOpen(false)
     setNotice(`${w} × ${l} m room created. Drag a corner to reshape it, or add doors and windows.`)
   }
@@ -1800,7 +1864,7 @@ function App() {
     detachCloudProject()
     setProject(nextProject)
     clearSelection()
-    setMeasureOpen(false)
+    setMeasureOpen(false); setStartOpen(false)
     setViewMode('3d')
     setActiveTool('select')
     setStep('room')
@@ -1810,40 +1874,84 @@ function App() {
   }
 
   const toggleObjectBasket = (id: string) => setProject((current) => ({ ...current, objects: current.objects.map((object) => object.id === id && object.productId ? { ...object, inBasket: !object.inBasket } : object) }))
-  const addAllToBasket = () => setProject((current) => ({ ...current, objects: current.objects.map((object) => object.productId ? { ...object, inBasket: true } : object) }))
+  const addAllToBasket = (ids?: string[]) => setProject((current) => ({ ...current, objects: current.objects.map((object) => object.productId && (!ids || ids.includes(object.id)) ? { ...object, inBasket: true } : object) }))
   const commitProjectName = () => {
     const name = projectName.trim().slice(0, 80)
     if (!name) { setProjectName(project.name); return }
     if (name !== project.name) setProject((current) => ({ ...current, name }))
   }
 
+  /** Opens a finished home: from the start sentence, a plan or photos. Undo brings the previous one back. */
+  const openHome = (home: ProjectState, message: string) => {
+    if (window.location.hash.startsWith('#project=')) window.history.replaceState(null, '', window.location.pathname + window.location.search)
+    detachCloudProject()
+    setProject(home)
+    clearSelection()
+    setStartOpen(false); setStartFiles(undefined); setWelcomeDismissed(true); setEditing(false); setPanelOpen(false); setScopeId(null)
+    setViewMode('3d'); setActiveTool('select'); setStep('furnish'); setCameraVersion((value) => value + 1)
+    look.current = 0
+    setNotice(message)
+  }
+  const openReadHome = ({ project: home, items, basis, source, warnings }: HomeResult) => {
+    const owned = items.length ? furnishHome(home, products, { owned: items, ownedOnly: true, makeId }) : { project: home, added: 0 }
+    const count = roomsOf(home).length
+    openHome(owned.project, `${count} ${count === 1 ? 'room' : 'rooms'} ready${owned.added ? `, with ${owned.added} of your own pieces` : ''}. ${warnings[0] ?? (source === 'photos' ? 'The layout is a best guess from your photos.' : 'Check the walls, then furnish it.')}`)
+    setSizeCheck(basis === 'area' ? null : { dimensions: 'Worked out from the sizes printed on your plan.', rooms: 'Worked out from the room sizes on your plan.', doors: 'Estimated from the doors in your plan.', assumed: source === 'photos' ? 'Estimated from your photos.' : 'Your plan shows no sizes, so this is a guess.' }[basis])
+  }
+  const runCommand = (text: string) => {
+    const current = projectRef.current, spaces = roomsOf(current), parsed = parseCommand(text, products, spaces), scope = parsed.rooms ?? (scopeId ? spaces.filter((room) => room.id === scopeId) : undefined), { command } = parsed
+    if (command.do === 'view') { if (command.view === 'walk') setRenderOpen('walk'); else setViewMode(command.view); return }
+    if (command.do === 'light') { setLightingMode(command.mode); setViewMode('3d'); setNotice(command.mode === 'night' ? 'Evening light.' : 'Daylight.'); return }
+    if (command.do === 'search') {
+      const found = products.some((product) => `${product.name} ${product.category} ${product.brand}`.toLowerCase().includes(command.query.toLowerCase()))
+      setCategory('All'); setRetailer('All'); setSearch(found ? command.query : '')
+      if (compact) openAddSheet(); else { setStep('furnish'); setPanelOpen(true) }
+      setNotice(found ? `Products matching “${command.query}”.` : `No product matches “${command.query}”. Try a style, a colour for the floor or walls, or a piece of furniture.`)
+      return
+    }
+    changeHome(command, scope?.map((room) => room.id))
+  }
+  const changeHome = (command: HomeCommand, scopeIds?: string[]) => {
+    const current = projectRef.current, spaces = roomsOf(current), scope = scopeIds && spaces.filter((room) => scopeIds.includes(room.id))
+    if (command.do === 'reshuffle') look.current += 1
+    const result = applyCommand(current, command, { products, rooms: spaces, scope, look: look.current, makeId })
+    if (!result) return
+    const keep = roomId
+    clearSelection(); setRoomId(keep)
+    setProject(result.project)
+    if (command.do === 'size') setCameraVersion((value) => value + 1)
+    setNotice(result.message)
+  }
+  const buyRoom = (ids: Set<string>) => { setProject((current) => ({ ...current, objects: current.objects.map((object) => ids.has(object.id) ? { ...object, inBasket: true } : object) })); setNotice('Added to your basket.') }
+  useEffect(() => {
+    if (showStart || modalOpen || renderOpen) return
+    // Dropping a plan or photos anywhere in the editor starts a new home from them.
+    const over = (event: DragEvent) => { if (event.dataTransfer?.types.includes('Files')) event.preventDefault() }
+    const drop = (event: DragEvent) => { const files = [...event.dataTransfer?.files ?? []]; if (!files.length) return; event.preventDefault(); setStartFiles(files); setStartOpen(true) }
+    window.addEventListener('dragover', over); window.addEventListener('drop', drop)
+    return () => { window.removeEventListener('dragover', over); window.removeEventListener('drop', drop) }
+  })
+
   const importProject = (nextProject: ProjectState) => {
     if (window.location.hash.startsWith('#project=')) window.history.replaceState(null, '', window.location.pathname + window.location.search)
     detachCloudProject()
     setProject(nextProject)
     clearSelection()
-    setImportOpen(false)
+    setImportOpen(false); setStartOpen(false); setSizeCheck(null)
     setViewMode('2d')
     setActiveTool('select')
     setStep('room')
-    setGridVisible(true)
     setCameraVersion((value) => value + 1)
     setNotice(`${nextProject.planImport?.provider === 'vertex-ai' ? 'AI' : 'Local fallback'} floor plan imported. Geometry and inferred dimensions remain approximate${nextProject.planImport?.scaleCalibrated ? '; scale calibrated' : ''}.`)
   }
 
-  const hasSelection = selectedObjects.length > 0 || Boolean(selectedFeature)
+  const hasSelection = selectedObjects.length > 0 || Boolean(selectedFeature) || Boolean(selectedRoom)
   const wallCount = project.features.filter((f) => f.type === 'wall').length
   const selectionWarnings = warnings.filter((warning) => selectedIds.includes(warning.id))
   const placedCounts = useMemo(() => project.objects.reduce((counts, object) => object.productId ? counts.set(object.productId, (counts.get(object.productId) || 0) + 1) : counts, new Map<string, number>()), [project.objects])
-  const stepDone: Record<Step, boolean> = { room: floors.length > 0, furnish: project.objects.length > 0, review: itemCount > 0 }
-  const steps: { id: Step; label: string; meta: string }[] = [
-    { id: 'room', label: 'Room', meta: floors.length ? `${floorArea.toFixed(1)} m²` : 'Draw walls' },
-    { id: 'furnish', label: 'Furnish', meta: project.objects.length ? `${project.objects.length} ${project.objects.length === 1 ? 'item' : 'items'}` : 'Add pieces' },
-    { id: 'review', label: 'Review', meta: itemCount ? `${itemCount} in basket` : 'Shop' },
-  ]
-  const stepNav = (className: string) => <nav className={className} aria-label="Planner steps">{steps.map((item, index) => <button key={item.id} type="button" className={`step-button ${step === item.id && panelOpen ? 'step-active' : ''} ${stepDone[item.id] ? 'step-done' : ''}`} aria-current={step === item.id ? 'step' : undefined} aria-label={`${item.label} step`} onClick={() => openStep(item.id)}><span className="step-index">{stepDone[item.id] ? <Icon name="check" size={12} /> : index + 1}</span><span className="step-text"><strong>{item.label}</strong><small>{item.meta}</small></span></button>)}</nav>
   const collapsePanel = compact ? undefined : () => setPanelOpen(false)
-  const tools: [Tool, string, IconName, string][] = [['select', 'Select', 'pointer', 'V'], ['wall', 'Wall', 'wall', 'W'], ['room', 'Room', 'grid', 'B'], ['erase', 'Erase', 'trash', 'E'], ['door', 'Door', 'door', 'D'], ['window', 'Window', 'window', 'N']]
+  const stepNames: Record<Step, string> = { room: 'Room', furnish: 'Furniture', review: 'Review' }
+  const tools: [Tool, string, IconName, string][] = [['select', 'Change', 'pointer', 'V'], ['wall', 'Wall', 'wall', 'W'], ['room', 'Room', 'grid', 'B'], ['erase', 'Erase', 'trash', 'E'], ['door', 'Door', 'door', 'D'], ['window', 'Window', 'window', 'N']]
   const tap = compact ? 'Tap' : 'Click'
   const canvasTip = hangItem ? `Click the wall where the ${roomItemShape(hangItem)?.name || 'item'} should go · Esc cancels`
     : activeTool === 'wall' ? 'Drag along the grid to draw a wall · ends join nearby walls · right-drag turns the 3D view · Esc stops'
@@ -1851,17 +1959,18 @@ function App() {
     : activeTool === 'erase' ? 'Drag along a wall to remove part of it · click a wall, door or window to remove it'
     : activeTool === 'sketch' ? 'Draw the outline of your room · lift and keep going · then press Make walls'
     : activeTool !== 'select' ? `${tap} any wall to place a ${activeTool}`
+      : editing ? 'Drag any wall to move it · click a wall or a room to change it'
       : selectedObject && isWallMounted(selectedObject) ? 'Drag to slide it along the wall · set its height in the panel · Delete removes'
       : selectedObject && isCeilingHung(selectedObject) && !compact ? 'Hangs from the ceiling · drag to move · R rotates · Delete removes'
       : selectedObject ? compact ? 'Drag to move · use the toolbar to rotate or remove' : 'Drag to move · R rotates · arrow keys nudge · Delete removes'
         : selectedFeature?.type === 'wall' ? 'Drag the round handles to reshape this wall'
           : selectedFeature ? 'Drag the opening along its wall'
-            : viewMode === '3d' ? compact ? 'Drag to orbit · pinch to zoom' : 'Drag to orbit · right-drag to pan · scroll to zoom'
+            : viewMode === '3d' ? compact ? 'Drag to orbit · pinch to zoom' : 'Drag to orbit · right-drag to pan · click anything to change it'
               : compact ? 'Tap an item or wall to edit it' : `Click an item or wall to edit it · right-drag to pan · scroll to zoom`
 
-  const similarStrip = selectedProduct && similarProducts.length > 0 ? <div className="similar-strip" role="group" aria-label={`Similar ${selectedProduct.category} products`}>
-    <span className="similar-heading">Swap for something similar</span>
-    <div className="similar-list">{similarProducts.map((product) => <button className="similar-product" key={product.id} title={`Replace with ${product.name}`} aria-label={`Replace with ${product.name}`} onClick={() => replaceSelected(product.id)}><ProductThumb product={product} compact /><span>{product.name}<small>{formatPrice(product.price)}</small></span></button>)}</div>
+  const similarStrip = selectedObject && similarProducts.length > 0 ? <div className="similar-strip" role="group" aria-label={`Similar ${roomItemShape(selectedObject)!.category} products`}>
+    <span className="similar-heading">{selectedProduct ? 'Swap for something similar' : 'Replace it with something new'}</span>
+    <div className="similar-list">{similarProducts.map((product) => <button className="similar-product" key={product.id} title={`Replace with ${product.name}`} aria-label={`Replace with ${product.name}`} onClick={() => replaceSelected(product.id)}><ProductThumb product={product} compact /><span>{product.name}<small>{formatPrice(product.price)}{product.price !== null && selectedProduct?.price != null && product.price !== selectedProduct.price ? ` · ${product.price < selectedProduct.price ? '−' : '+'}${formatPrice(Math.abs(product.price - selectedProduct.price))}` : ''}</small></span></button>)}</div>
   </div> : null
 
   const selectionActions = selectedObjects.length > 1 ? <div className="selection-toolbar" role="toolbar" aria-label="Multi-selection controls">
@@ -1884,14 +1993,18 @@ function App() {
     <button className="delete-action" title={`Delete ${selectedFeature.type}`} aria-label={`Delete selected ${selectedFeature.type}`} onClick={deleteFeature}><Icon name="trash" /><span>Delete</span></button>
   </div> : null
 
+  const roomPieces = selectedRoom ? roomObjects(project, selectedRoom) : [], toBuy = roomPieces.filter((object) => object.productId && !object.inBasket)
+  const roomPrices = toBuy.map((object) => productById.get(object.productId!)?.price ?? null)
+  const roomCard = selectedRoom && <RoomCard key={selectedRoom.id} room={selectedRoom} project={project} count={{ pieces: roomPieces.length, toBuy: toBuy.length }} basketTotal={roomPrices.includes(null) ? null : roomPrices.reduce<number>((sum, price) => sum + price!, 0)} onPatch={(patch) => setProject((current) => patchRoom(current, selectedRoom, patch))} onFurnish={(again) => changeHome({ do: again ? 'reshuffle' : 'furnish' }, [selectedRoom.id])} onEmpty={() => changeHome({ do: 'empty' }, [selectedRoom.id])} onBuy={() => buyRoom(new Set(toBuy.map((object) => object.id)))} onClose={clearSelection} />
   const inspectorContent = selectedProduct && selectedObject ? <ObjectProperties onClose={clearSelection} object={selectedObject} product={selectedProduct} actions={selectionActions} similar={similarStrip} onPatch={patchObject} />
-    : selectedCustom && selectedObject ? <CustomObjectProperties object={{ ...selectedObject, custom: selectedCustom }} actions={selectionActions} onClose={clearSelection} onPatch={patchObject} />
+    : selectedCustom && selectedObject ? <CustomObjectProperties object={{ ...selectedObject, custom: selectedCustom }} actions={<>{selectionActions}{similarStrip}</>} onClose={clearSelection} onPatch={patchObject} />
       : selectedObjects.length > 1 ? <><div className="inspector-heading"><div><span className="eyebrow">Group</span><h2>{selectedObjects.length} items selected</h2></div><button className="icon-button" title="Clear selection" aria-label="Clear selection" onClick={clearSelection}><Icon name="close" /></button></div>{selectionActions}<ul className="group-list">{selectedObjects.map((object) => <li key={object.id}>{roomItemShape(object)?.name || 'Item'}{object.productId && object.inBasket ? <span>In basket</span> : null}</li>)}</ul><p className="muted">Shift-click items to add them to the group. Drag any selected item to move them all.</p></>
-        : selectedFeature ? <FeatureProperties project={project} feature={selectedFeature} onPatch={patchFeature} onDelete={deleteFeature} onClose={clearSelection} /> : null
+        : selectedFeature ? <FeatureProperties project={project} feature={selectedFeature} onPatch={patchFeature} onDelete={deleteFeature} onClose={clearSelection} />
+          : selectedRoom ? roomCard : null
 
   const furnishPanel = <>
     <div className="panel-scroll">
-      <PanelHeader step={2} title="Furnish your room" intro={compact ? 'Tap a piece to place it in your room.' : 'Click a piece to place it, or drag it onto the plan.'} onCollapse={collapsePanel} />
+      <PanelHeader title="Furniture" intro="Click a piece to place it, or drag it into your home." onCollapse={collapsePanel} />
       {!floors.length && <div className="callout"><strong>Close your walls first</strong><span>Furniture needs a finished floor. Draw a closed outline, or enter a room size.</span><button type="button" className="secondary-button" onClick={() => openStep('room')}>Go to Room</button></div>}
       <label className="search-field"><Icon name="search" /><input aria-label="Search products" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search products" />{!compact && <kbd>/</kbd>}</label>
       <div className="category-row" role="group" aria-label="Categories">{categories.map((item) => <button key={item} className={category === item ? 'category-active' : ''} aria-pressed={category === item} onClick={() => setCategory(item)}>{item}</button>)}</div>
@@ -1903,12 +2016,11 @@ function App() {
       {filteredProducts.length === 0 && <div className="empty-search"><span>No products found</span><button className="text-button" onClick={() => { setSearch(''); setCategory('All'); setRetailer('All'); setSort('curated') }}>Clear filters</button></div>}
       <div className="own-item-card"><div><strong>Keeping something you own?</strong><span>Add a measured block so the plan reflects it. It never enters the basket.</span></div><button type="button" className="secondary-button" onClick={() => setCustomItemOpen(true)}><Icon name="plus" /> Add existing furniture</button></div>
     </div>
-    <div className="panel-footer"><button type="button" className="primary-button wide" disabled={!project.objects.length} onClick={() => openStep('review')}>{project.objects.length ? 'Next: review & shop' : 'Place a piece to continue'} <Icon name="arrow" /></button></div>
   </>
 
   const panelContent = step === 'room' ? <RoomPanel project={project} floors={floors} activeTool={activeTool} onTool={chooseTool} onPatch={patchProject} onQuickRoom={createQuickRoom} onMeasure={() => setMeasureOpen(true)} onTemplates={() => setNewProjectOpen('living-room')} onImport={() => setImportOpen(true)} onNewProject={() => setNewProjectOpen('empty')} onNext={compact ? () => { setPanelOpen(false); setAddOpen(true) } : () => openStep('furnish')} onCollapse={collapsePanel} />
     : step === 'furnish' ? furnishPanel
-      : <ReviewPanel project={project} total={estimatedTotal} basketCount={itemCount} warnings={warnings} onSelect={(id) => selectObject(id)} onToggle={toggleObjectBasket} onAddAll={addAllToBasket} onShopping={() => setShoppingOpen(true)} onExport={exportList} onRender={() => setRenderOpen(true)} onShare={shareProject} canRender={floors.length > 0} onCollapse={collapsePanel} />
+      : <ReviewPanel project={project} total={estimatedTotal} basketCount={itemCount} warnings={warnings} onSelect={(id) => selectObject(id)} onToggle={toggleObjectBasket} onAddAll={addAllToBasket} onShopping={() => setShoppingOpen(true)} onExport={exportList} onRender={() => setRenderOpen('photo')} onShare={shareProject} canRender={floors.length > 0} onCollapse={collapsePanel} />
 
   const projectTitle = <div className="project-title">
     <input aria-label="Project title" title="Rename project" value={projectName} maxLength={80} onChange={(event) => setProjectName(event.target.value)} onBlur={commitProjectName} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') { setProjectName(project.name); requestAnimationFrame(() => (event.target as HTMLInputElement).blur()) } }} />
@@ -1923,7 +2035,6 @@ function App() {
     <button role="switch" aria-checked={snap} className="menu-toggle" onClick={() => setSnap(!snap)}><Icon name="grid" /><span>Snap to 10 cm</span><span className={`toggle ${snap ? 'toggle-on' : ''}`}><span /></span></button>
     <button role="switch" aria-checked={wallSnap} className="menu-toggle" onClick={() => setWallSnap(!wallSnap)}><Icon name="wall" /><span>Snap against walls</span><span className={`toggle ${wallSnap ? 'toggle-on' : ''}`}><span /></span></button>
   </>
-  const showWelcome = compact && !project.features.length && !welcomeDismissed
   const menuAction = (action: () => void) => () => { setMenuOpen(false); action() }
   const mobileMenu = <>
     <button type="button" className="m-backdrop" aria-label="Dismiss menu" onClick={() => setMenuOpen(false)} />
@@ -1934,35 +2045,39 @@ function App() {
         <button type="button" className="m-row" aria-label="Shopping list" onClick={menuAction(() => setShoppingOpen(true))}><Icon name="shopping" size={20} /><span>Basket</span>{itemCount > 0 && <span className="action-count">{itemCount}</span>}</button>
         <button type="button" className="m-row" onClick={() => openMobilePanel('review')}><Icon name="check" size={20} /><span>Review &amp; shop</span></button>
         <button type="button" className="m-row" aria-label="Share project" onClick={menuAction(shareProject)}><Icon name="share" size={20} /><span>Share</span></button>
-        <button type="button" className="m-row" aria-label="Render studio" disabled={!floors.length} onClick={menuAction(() => setRenderOpen(true))}><Icon name="image" size={20} /><span>Photo-style view</span></button>
+        <button type="button" className="m-row" aria-label="Render studio" disabled={!floors.length} onClick={menuAction(() => setRenderOpen('photo'))}><Icon name="image" size={20} /><span>Photo-style view</span></button>
+        <button type="button" className="m-row" disabled={!floors.length} onClick={menuAction(() => setRenderOpen('walk'))}><Icon name="walk" size={20} /><span>Walk through</span></button>
       </div>
       <span className="menu-heading">Your home</span>
       <div className="m-menu-group">
-        <button type="button" className="m-row" onClick={menuAction(() => setMeasureOpen(true))}><Icon name="wall" size={20} /><span>Measure a room</span></button>
+        <button type="button" className="m-row" disabled={!project.features.length} onClick={menuAction(startEditing)}><Icon name="wall" size={20} /><span>Change walls</span></button>
         <button type="button" className="m-row" onClick={() => chooseTool('wall')}><Icon name="pointer" size={20} /><span>Draw walls</span></button>
+        <button type="button" className="m-row" onClick={menuAction(() => setMeasureOpen(true))}><Icon name="focus" size={20} /><span>Measure a room</span></button>
         <button type="button" className="m-row" onClick={() => openMobilePanel('room')}><Icon name="sliders" size={20} /><span>Room size &amp; finishes</span></button>
         <button type="button" className="m-row" onClick={menuAction(() => setImportOpen(true))}><Icon name="upload" size={20} /><span>Import a floor plan</span></button>
         <button type="button" className="m-row" onClick={menuAction(() => setNewProjectOpen('living-room'))}><Icon name="home" size={20} /><span>Example rooms</span></button>
-        <button type="button" className="m-row" onClick={menuAction(() => setNewProjectOpen('empty'))}><Icon name="plus" size={20} /><span>Start a new plan</span></button>
+        <button type="button" className="m-row" onClick={menuAction(() => setStartOpen(true))}><Icon name="plus" size={20} /><span>Start a new home</span></button>
       </div>
       <div className="m-menu-group m-menu-view">{viewToggles}</div>
       <a className="m-row m-profile" href="/profile" aria-label="Open profile"><Icon name="user" size={20} /><span>{accountUser?.email || 'Sign in · my saved designs'}</span></a>
     </section>
   </>
-  const welcome = <section className="m-welcome" aria-label="Start your plan" inert={modalOpen}>
-    <div className="m-welcome-brand"><span className="brand-mark"><span /><span /><span /><span /></span><strong>FORMIVO</strong></div>
-    <h1>Let’s draw your home</h1>
-    <p>Start with one room. Doors, windows and furniture come next, and you can change everything later.</p>
-    <div className="m-welcome-options">
-      <button type="button" className="m-option m-option-primary" onClick={() => setMeasureOpen(true)}><Icon name="wall" size={26} /><span><strong>Measure my room</strong><small>Walk along each wall with your phone or a tape measure</small></span></button>
-      <button type="button" className="m-option" onClick={() => chooseTool('sketch')}><Icon name="pointer" size={26} /><span><strong>Sketch it with your finger</strong><small>Draw the outline roughly; we straighten it into walls</small></span></button>
-      <button type="button" className="m-option" onClick={() => chooseTool('wall')}><Icon name="wall" size={26} /><span><strong>Draw it on screen</strong><small>Drag along a grid to place each wall exactly</small></span></button>
-      <button type="button" className="m-option" onClick={() => openMobilePanel('room')}><Icon name="grid" size={26} /><span><strong>Enter a room size</strong><small>Type the width and length of a simple room</small></span></button>
-      <button type="button" className="m-option" onClick={() => setNewProjectOpen('living-room')}><Icon name="home" size={26} /><span><strong>Use an example room</strong><small>Start from a ready-made living room</small></span></button>
-    </div>
-    <div className="m-welcome-links"><button type="button" className="text-button" onClick={() => setImportOpen(true)}>Import a floor plan</button><a className="text-button" href="/profile">My saved designs</a></div>
-  </section>
-  const drawingHint = activeTool === 'wall' ? 'Drag your finger along the grid to draw a wall. Two fingers move the view.'
+  const previewHome = useMemo(() => {
+    if (!showStart) return null
+    const style = styleById(sentence.style), empty = { ...buildHome(generateHome(sentence), 'My home', 0.02), floorMaterial: style.floor, wallMaterial: style.wall }
+    return sentence.furnished ? furnishHome(empty, products, { style, makeId }).project : empty
+  }, [showStart, sentence, products])
+  const startOptions: StartOption[] = [
+    { label: 'Draw walls', icon: 'wall', onClick: () => { if (project.features.length) createProject(emptyProject()); chooseTool('wall'); setViewMode('2d') } },
+    { label: 'Sketch by hand', icon: 'pointer', onClick: () => { if (project.features.length) createProject(emptyProject()); chooseTool('sketch') } },
+    { label: 'Measure my room', icon: 'focus', onClick: () => setMeasureOpen(true) },
+    { label: 'Enter a room size', icon: 'grid', onClick: () => { if (project.features.length) createProject(emptyProject()); setStartOpen(false); setWelcomeDismissed(true); setViewMode('2d'); setStep('room'); setPanelOpen(true) } },
+    { label: 'Example rooms', icon: 'home', onClick: () => setNewProjectOpen('living-room') },
+  ]
+  const suggestions = !floors.length ? [] : !project.objects.length ? ['Furnish my home', 'Walnut floors', 'Make it Japandi'] : ['Another look', ...['Make it Japandi', 'Dark and moody', 'Mid-century style'].filter((text) => parseCommand(text, products, rooms).command.do !== 'style' || !new RegExp(styleOf(project).name, 'i').test(text)).slice(0, 2), 'Walnut floors', 'Cheaper sofa', lightingMode === 'night' ? 'Daylight' : 'Evening light']
+  const commandBar = <CommandBar rooms={rooms} scopeId={rooms.some((room) => room.id === scopeId) ? scopeId : null} onScope={setScopeId} suggestions={suggestions} onRun={runCommand} compact={compact} />
+  const selectRoom = (id: string) => { clearSelection(); setRoomId(id); if (compact) { setAddOpen(false); setPanelOpen(false); setDetailsOpen(true) } }
+  const drawingHint = activeTool === 'select' ? 'Drag a wall to move it. Tap a wall or a room to change it.' : activeTool === 'wall' ? 'Drag your finger along the grid to draw a wall. Two fingers move the view.'
     : activeTool === 'room' ? 'Drag a box to add a room with four walls.'
     : activeTool === 'erase' ? 'Drag along a wall to remove part of it, or tap a wall to remove it.'
     : `Tap a wall to place the ${activeTool}.`
@@ -1975,63 +2090,54 @@ function App() {
   </div>
 
   return (
-    <div className={`app-shell ${compact ? 'app-compact' : panelOpen ? 'panel-open' : ''}`}>
-      {!compact && <header className="topbar" inert={renderOpen || modalOpen}>
-        <div className="topbar-left">
-          <a className="brand" href="/" aria-label="Formivo home"><span className="brand-mark"><span /><span /><span /><span /></span><strong>FORMIVO</strong></a>
-          {projectTitle}
-        </div>
-        {stepNav('step-nav')}
-        <div className="top-actions">
-          <div className="history-buttons"><button className="top-icon-button" title="Undo" aria-label="Undo" disabled={!canUndo} onClick={undo}><Icon name="undo" size={18} /></button><button className="top-icon-button" title="Redo" aria-label="Redo" disabled={!canRedo} onClick={redo}><Icon name="redo" size={18} /></button></div>
-          <button className="top-action-button share-button" aria-label="Share project" title="Copy a share link" onClick={shareProject}><Icon name="share" /><span>Share</span></button>
-          <button className="top-action-button basket-button" aria-label="Shopping list" title="Shopping list" onClick={() => setShoppingOpen(true)}><Icon name="shopping" /><span>Basket</span>{itemCount > 0 && <span className="action-count">{itemCount}</span>}</button>
-          <button className="top-action-button primary-top-action" aria-label="Save project" title="Save (⌘S)" onClick={saveProject} disabled={cloudSaving}><Icon name="save" /><span>{cloudSaving ? 'Saving…' : 'Save'}</span></button>
-          <a className="avatar" href="/profile" title={accountUser?.email || 'Sign in or open your profile'} aria-label="Open profile">{accountUser?.email?.[0]?.toUpperCase() || <Icon name="user" size={16} />}</a>
-        </div>
-      </header>}
-
-      <div className={`editor-layout ${panelOpen && !compact ? '' : 'panel-collapsed'}`} inert={renderOpen || modalOpen || showWelcome}>
-        {!compact && <aside className="side-panel" aria-label={`${steps.find((item) => item.id === step)!.label} panel`} inert={!panelOpen}>{panelContent}</aside>}
+    <div className={`app-shell ${showStart ? 'app-start' : ''} ${compact ? 'app-compact' : panelOpen ? 'panel-open' : ''}`}>
+      <div className={`editor-layout ${panelOpen && !compact ? '' : 'panel-collapsed'}`} inert={Boolean(renderOpen) || modalOpen || showStart}>
+        {!compact && <aside className="side-panel" aria-label={`${stepNames[step]} panel`} inert={!panelOpen}>{panelContent}</aside>}
 
         <main className="workspace">
-          <div className={`canvas-frame ${dragProduct ? 'drop-active' : ''}`} data-drag-product={dragProduct || ''} data-room-count={floors.length} data-floor-area={floorArea.toFixed(2)} data-wall-count={wallCount}>
-            <RoomScene project={project} viewMode={viewMode} gridVisible={gridVisible} wallsTransparent={wallsTransparent} selectedIds={selectedIds} selectedFeatureId={selectedFeatureId} activeTool={activeTool} draggingId={draggingId} cameraVersion={cameraVersion} onClearSelection={tapEmptyCanvas} onSelectObject={selectObject} onSelectFeature={tapFeature} onPlaceFeature={addFeature} onMoveObject={moveObject} onDragStart={(id) => { dragSnapshot.current = projectRef.current; setDraggingId(id) }} onDragEnd={endDrag} onDragCancel={cancelDrag} addPoint={addPoint} onAddAt={addAt} snap={snap} wallSnap={wallSnap} lightingMode={lightingMode} onDropProduct={(id, x, z, wall) => addProduct(id, x, z, false, wall)} onBuild={buildAction} sketch={sketchStrokes} onErase={eraseFeature} onEditLength={setLengthWallId} onMoveEndpoint={(id, previous, next) => setProject((current) => moveWallEndpoint(current, id, previous, next))} onMoveOpening={moveOpening} />
-            <div className="canvas-label">{viewMode === '3d' ? '3D view' : 'Floor plan'} · {activeTool === 'wall' ? 'Build grid · 25 cm' : 'Real dimensions · metres'}</div>
+          <div className={`canvas-frame ${dragProduct ? 'drop-active' : ''}`} data-drag-product={dragProduct || ''} data-view={viewMode} data-room-count={floors.length} data-floor-area={floorArea.toFixed(2)} data-wall-count={wallCount}>
+            <RoomScene stage={showStart} editing={editing} onMoveWall={(id, delta) => setProject(moveWall(dragSnapshot.current ?? projectRef.current, id, delta))} onSelectRoom={selectRoom} selectedRoomId={roomId} project={previewHome ?? project} viewMode={showStart ? '3d' : viewMode} gridVisible={gridVisible} wallsTransparent={wallsTransparent} selectedIds={selectedIds} selectedFeatureId={selectedFeatureId} activeTool={activeTool} draggingId={draggingId} cameraVersion={cameraVersion} onClearSelection={tapEmptyCanvas} onSelectObject={selectObject} onSelectFeature={tapFeature} onPlaceFeature={addFeature} onMoveObject={moveObject} onDragStart={(id) => { dragSnapshot.current = projectRef.current; setDraggingId(id) }} onDragEnd={endDrag} onDragCancel={cancelDrag} addPoint={addPoint} onAddAt={addAt} snap={snap} wallSnap={wallSnap} lightingMode={lightingMode} onDropProduct={(id, x, z, wall) => addProduct(id, x, z, false, wall)} onBuild={buildAction} sketch={sketchStrokes} onErase={eraseFeature} onEditLength={setLengthWallId} onMoveEndpoint={(id, previous, next) => setProject((current) => moveWallEndpoint(current, id, previous, next))} onMoveOpening={moveOpening}>{span && <SpanEditor project={project} rooms={rooms} target={span} plan={viewMode === '2d'} onChoose={(choice) => { const next = setSpan(projectRef.current, span.wallId, span.span, choice, makeId('span')); if (next === projectRef.current) setNotice('This stretch is too short for that.'); setProject(next); if (choice === 'none') setSpanTarget(null) }} onDetails={() => { selectFeature(span.wallId); if (compact) setDetailsOpen(true) }} onClose={() => setSpanTarget(null)} />}</RoomScene>
+            {!showStart && !editing && activeTool === 'select' && !hangItem && <div className="canvas-label">{canvasTip}</div>}
           </div>
 
-          {!compact && <>
-            {!panelOpen && <button className="show-panel-button" onClick={() => setPanelOpen(true)} aria-label="Show panel" title="Show panel"><Icon name="panel" /></button>}
-            <div className={`canvas-toolbar ${activeTool !== 'select' ? 'toolbar-drawing' : ''}`} role="toolbar" aria-label="Drawing tools">
-              {tools.map(([tool, label, icon, key]) => <button key={tool} className={`tool-button ${activeTool === tool ? 'tool-button-active' : ''}`} aria-pressed={activeTool === tool} title={`${label} (${key})`} onClick={() => chooseTool(tool)}><Icon name={icon} size={18} /><span>{label}</span></button>)}
-              <span className="toolbar-divider" />
-              <div className="view-switcher" role="group" aria-label="View mode"><button className={viewMode === '2d' ? 'view-active' : ''} aria-pressed={viewMode === '2d'} onClick={() => setViewMode('2d')}>2D</button><button className={viewMode === '3d' ? 'view-active' : ''} aria-pressed={viewMode === '3d'} onClick={() => setViewMode('3d')}>3D</button></div>
-              {activeTool !== 'select' && <button type="button" className="tool-done" title="Finish (Esc)" onClick={() => chooseTool('select')}><Icon name="check" size={15} /><span>Done</span></button>}
-            </div>
-            <div className="canvas-actions">
-              <button className="render-launch" aria-label="Render studio" title={floors.length ? 'Open a photo-style render of your room' : 'Close a room to render it'} disabled={!floors.length} onClick={() => setRenderOpen(true)}><Icon name="image" /><span>Render studio</span></button>
-              <div className="view-menu-wrap">
-                <button className={`canvas-icon-button ${viewMenuOpen ? 'canvas-icon-button-active' : ''}`} aria-label="View options" title="View options" aria-expanded={viewMenuOpen} onClick={() => setViewMenuOpen(!viewMenuOpen)}><Icon name="sliders" /></button>
-                {viewMenuOpen && <div className="view-menu" role="group" aria-label="View settings">{viewToggles}</div>}
+          {!compact && !showStart && <>
+            <div className="hud" inert={Boolean(renderOpen)}>
+              <div className="hud-pill hud-left">
+                <a className="brand" href="/" aria-label="Formivo home"><span className="brand-mark"><span /><span /><span /><span /></span></a>
+                {projectTitle}
+                <button className="hud-icon" title="Undo (⌘Z)" aria-label="Undo" disabled={!canUndo} onClick={undo}><Icon name="undo" size={18} /></button><button className="hud-icon" title="Redo" aria-label="Redo" disabled={!canRedo} onClick={redo}><Icon name="redo" size={18} /></button>
               </div>
-              <button className="canvas-icon-button" aria-label="Reset camera" title="Recentre the view" onClick={() => setCameraVersion((value) => value + 1)}><Icon name="focus" /></button>
+              <div className="hud-pill hud-view" role="group" aria-label="View mode"><button aria-pressed={viewMode === '2d'} onClick={() => setViewMode('2d')}>Plan</button><button aria-pressed={viewMode === '3d'} onClick={() => setViewMode('3d')}>3D</button><button disabled={!floors.length} onClick={() => setRenderOpen('walk')}>Walk</button></div>
+              <div className="hud-right">
+                <div className="hud-pill"><button className="hud-button" aria-label="Edit walls" title="Edit walls" aria-pressed={editing} onClick={() => editing ? stopEditing() : project.features.length ? startEditing() : chooseTool('wall')}><Icon name="wall" /><span>Edit walls</span></button><button className="hud-button" aria-label="Photo" title="Photo-style render" disabled={!floors.length} onClick={() => setRenderOpen('photo')}><Icon name="camera" /><span>Photo</span></button></div>
+                <div className="hud-pill"><button className="hud-button" aria-label="Shopping list" title="Basket" onClick={() => itemCount || !project.objects.length ? setShoppingOpen(true) : openStep('review')}><Icon name="shopping" />{itemCount > 0 && <><span className="action-count">{itemCount}</span>{estimatedTotal !== null && <span>{formatPrice(estimatedTotal)}</span>}</>}</button>
+                  <div className="view-menu-wrap">
+                    <button className="hud-icon" aria-label="More" title="More" aria-expanded={viewMenuOpen} onClick={() => setViewMenuOpen(!viewMenuOpen)}><Icon name="menu" size={18} /></button>
+                    {viewMenuOpen && <><button type="button" className="menu-shade" tabIndex={-1} aria-hidden="true" onClick={() => setViewMenuOpen(false)} /><div className="view-menu" role="group" aria-label="More options">
+                      {([['Save project', 'save', saveProject, false], ['Share project', 'share', shareProject, false], ['Review & shop', 'check', () => openStep('review'), !project.objects.length], ['Room size & finishes', 'sliders', () => openStep('room'), false], ['Start a new home', 'plus', () => setStartOpen(true), false], ['Trace a plan by hand', 'upload', () => setImportOpen(true), false], ['Reset camera', 'focus', () => setCameraVersion((value) => value + 1), false]] as [string, IconName, () => void, boolean][]).map(([label, icon, action, disabled]) => <button key={label} type="button" className="menu-toggle" disabled={disabled || (label === 'Save project' && cloudSaving)} onClick={() => { setViewMenuOpen(false); action() }}><Icon name={icon} /><span>{label}</span></button>)}
+                      {viewToggles}
+                    </div></>}
+                  </div>
+                  <a className="avatar" href="/profile" title={accountUser?.email || 'Sign in or open your profile'} aria-label="Open profile">{accountUser?.email?.[0]?.toUpperCase() || <Icon name="user" size={16} />}</a>
+                </div>
+              </div>
             </div>
-            {!project.features.length && !dragProduct && activeTool !== 'sketch' && <div className="empty-build-hint">
-              <span className="empty-icon"><Icon name="wall" size={22} /></span>
-              <strong>Your space starts here</strong>
-              <span>Click to place your first corner, then each next corner. Close the outline to create the floor — or enter a size in the panel.</span>
-              <div className="quick-start-actions"><button type="button" className="secondary-button" onClick={() => setMeasureOpen(true)}><Icon name="wall" /> Measure my room</button><button type="button" className="secondary-button" onClick={() => chooseTool('sketch')}><Icon name="pointer" /> Sketch the outline</button><button type="button" className="secondary-button empty-import-button" onClick={() => setImportOpen(true)}><Icon name="upload" /> Import floor plan</button><button type="button" className="secondary-button empty-import-button" onClick={() => setNewProjectOpen('living-room')}><Icon name="home" /> Use a room template</button></div>
-            </div>}
-            {activeTool !== 'sketch' && <div className="canvas-tip">{canvasTip}</div>}
+            <div className="dock">
+              {hangItem ? <div className="dock-hint">{canvasTip}</div> : activeTool === 'sketch' ? sketchBar : editing || activeTool !== 'select' ? <>
+                <div className="dock-hint">{canvasTip}</div>
+                <div className="dock-tools" role="toolbar" aria-label="Drawing tools">{tools.map(([tool, label, icon, key]) => <button key={tool} className="tool-button" aria-pressed={activeTool === tool} title={`${label} (${key})`} onClick={() => { chooseTool(tool); setEditing(true) }}><Icon name={icon} size={18} /><span>{label}</span></button>)}<button type="button" className="primary-button" onClick={stopEditing}>Done</button></div>
+              </> : !project.features.length ? <div className="dock-tools"><button type="button" className="secondary-button" onClick={() => chooseTool('wall')}><Icon name="wall" /> Draw walls</button><button type="button" className="ghost-button" onClick={() => { setWelcomeDismissed(false); setStartOpen(true) }}>Back to start</button></div>
+                : <div className="dock-row"><button type="button" className="dock-add" aria-expanded={panelOpen && step === 'furnish'} onClick={() => openStep('furnish')}><Icon name="sofa" size={18} /> Furniture</button>{commandBar}</div>}
+            </div>
             {hasSelection && <aside className="inspector-card" aria-label="Selection details">{inspectorContent}{selectedObject && selectionWarnings.length > 0 && <section className="inspector-section"><div className="section-label-row"><span>Placement checks</span></div>{selectionWarnings.map((warning, index) => <div className="health-row warning" key={index}><span className="health-dot" />{warning.message}</div>)}</section>}</aside>}
           </>}
-          {!compact && activeTool === 'sketch' && sketchBar}
+          {!showStart && sizeCheck && <SizeCheck area={floorArea} note={sizeCheck} onSet={(area) => { changeHome({ do: 'size', area }); setSizeCheck(null) }} onClose={() => setSizeCheck(null)} />}
           {dragProduct && <div className="drop-prompt">{floors.length ? 'Drop inside your room' : 'Close your walls before furnishing'}</div>}
         </main>
       </div>
 
       {compact && !renderOpen && <>
-        {showWelcome ? welcome : <div className="m-chrome" inert={modalOpen}>
+        {!showStart && <div className="m-chrome" inert={modalOpen}>
           <div className="m-top">
             <button type="button" className="m-round m-menu-button" aria-label="Menu" aria-expanded={menuOpen} onClick={() => { setMenuOpen(!menuOpen); setAddOpen(false); setPanelOpen(false); setDetailsOpen(false) }}><Icon name="menu" size={22} />{itemCount > 0 && <span className="action-count">{itemCount}</span>}</button>
             <div className="m-top-actions">
@@ -2042,26 +2148,27 @@ function App() {
           </div>
           {hangItem ? <div className="m-drawbar" role="toolbar" aria-label="Hang on a wall"><span>Tap the wall where the {roomItemShape(hangItem)?.name || 'item'} should go.</span><button type="button" className="primary-button" onClick={() => setHangItem(null)}>Cancel</button></div>
             : activeTool === 'sketch' ? sketchBar
-            : activeTool !== 'select' ? <div className="m-drawbar m-drawbar-stack" role="toolbar" aria-label="Drawing tools"><span>{drawingHint}</span>
+            : editing || activeTool !== 'select' ? <div className="m-drawbar m-drawbar-stack" role="toolbar" aria-label="Drawing tools"><span>{drawingHint}</span>
               <div className="m-drawbar-actions">
-                {BUILD_TOOLS.includes(activeTool) && <div className="m-build-tools" role="group" aria-label="Wall tools">{(['wall', 'room', 'erase'] as Tool[]).map((tool) => <button key={tool} type="button" aria-pressed={activeTool === tool} onClick={() => chooseTool(tool)}>{tool === 'wall' ? 'Wall' : tool === 'room' ? 'Room' : 'Erase'}</button>)}</div>}
-                <button type="button" className="primary-button" onClick={() => chooseTool('select')}>Done</button>
+                {(activeTool === 'select' || BUILD_TOOLS.includes(activeTool)) && <div className="m-build-tools" role="group" aria-label="Wall tools">{(['select', 'wall', 'room', 'erase'] as Tool[]).map((tool) => <button key={tool} type="button" aria-pressed={activeTool === tool} onClick={() => { chooseTool(tool); setEditing(true) }}>{tool === 'select' ? 'Change' : tool === 'wall' ? 'Wall' : tool === 'room' ? 'Room' : 'Erase'}</button>)}</div>}
+                <button type="button" className="primary-button" onClick={stopEditing}>Done</button>
               </div></div>
-            : hasSelection ? !panelOpen && !detailsOpen && <div className="selection-dock"><div className="dock-bar">{selectionActions}<button className="dock-details" aria-label="Open detailed inspector" title="Details" onClick={() => setDetailsOpen(true)}><Icon name="sliders" /><span>Details</span></button></div></div>
-              : !addOpen && !panelOpen && !menuOpen && <div className="m-bottom">
+            : selectedRoom ? null : hasSelection ? !panelOpen && !detailsOpen && <div className="selection-dock"><div className="dock-bar">{selectionActions}<button className="dock-details" aria-label="Open detailed inspector" title="Details" onClick={() => setDetailsOpen(true)}><Icon name="sliders" /><span>Details</span></button></div></div>
+              : !addOpen && !panelOpen && !menuOpen && <div className="m-bottom-stack">{floors.length > 0 && commandBar}<div className="m-bottom">
                 <div className="m-view" role="group" aria-label="View mode"><button type="button" aria-pressed={viewMode === '2d'} onClick={() => setViewMode('2d')}>Plan</button><button type="button" aria-pressed={viewMode === '3d'} onClick={() => setViewMode('3d')}>3D</button></div>
                 <button type="button" className="m-add" onClick={() => openAddSheet()}><Icon name="plus" size={22} /><span>Add furniture</span></button>
-              </div>}
+              </div></div>}
         </div>}
-        {(panelOpen || (detailsOpen && hasSelection)) && <section className="mobile-sheet" aria-label={detailsOpen && hasSelection ? 'Selection details' : `${steps.find((item) => item.id === step)!.label} panel`} inert={modalOpen}>
-          <button type="button" className="sheet-handle" aria-label="Close panel" onClick={() => { setPanelOpen(false); setDetailsOpen(false) }}><span /></button>
+        {(panelOpen || (detailsOpen && hasSelection)) && <section className="mobile-sheet" aria-label={detailsOpen && hasSelection ? 'Selection details' : `${stepNames[step]} panel`} inert={modalOpen}>
+          <button type="button" className="sheet-handle" aria-label="Close panel" onClick={() => { setPanelOpen(false); setDetailsOpen(false); setRoomId(null) }}><span /></button>
           {detailsOpen && hasSelection ? <div className="panel-scroll">{inspectorContent}</div> : panelContent}
         </section>}
         {addOpen && <AddItemSheet initialRoom={targetWallId ? 'wall' : undefined} products={products} placedCounts={placedCounts} onAdd={(id) => addPoint ? addProduct(id, addPoint.x, addPoint.z, true) : addProduct(id)} onOwnItem={() => { setAddOpen(false); setCustomItemOpen(true) }} onClose={() => setAddOpen(false)} />}
         {menuOpen && mobileMenu}
       </>}
-      {renderOpen && <Suspense fallback={<div className="render-loading" role="status">Loading render studio… <button onClick={() => setRenderOpen(false)}>Back to editor</button></div>}><RenderStudio project={project} onClose={() => setRenderOpen(false)} /></Suspense>}
-      {!renderOpen && !importOpen && !customItemOpen && !measureOpen && !menuOpen && notice && <div className={`toast ${!project.features.length ? 'toast-high' : ''}`} role="status">{notice}</div>}
+      {showStart && !renderOpen && <StartScreen sentence={sentence} onSentence={setSentence} onOpen={() => { if (previewHome) openHome(previewHome, sentence.furnished ? `Your home is ready. ${compact ? 'Tap' : 'Click'} any piece to swap it, or type a change below.` : 'Your home is ready. Type “furnish my home” when you want furniture.') }} onHome={openReadHome} options={startOptions} onBack={project.features.length ? () => { setStartOpen(false); setStartFiles(undefined) } : undefined} initialFiles={startFiles} blocked={modalOpen} />}
+      {renderOpen && <Suspense fallback={<div className="render-loading" role="status">Loading render studio… <button onClick={() => setRenderOpen(false)}>Back to editor</button></div>}><RenderStudio project={project} walk={renderOpen === 'walk'} onClose={() => setRenderOpen(false)} /></Suspense>}
+      {!renderOpen && !importOpen && !customItemOpen && !measureOpen && !menuOpen && notice && <div className={`toast ${showStart ? 'toast-high' : ''}`} role="status">{notice}</div>}
       {shoppingOpen && <ShoppingDrawer items={shoppingItems} total={estimatedTotal} onClose={() => setShoppingOpen(false)} onExport={exportList} onRequest={() => { setShoppingOpen(false); if (!accountUser) { window.location.assign(`/profile?returnTo=${encodeURIComponent('/planner')}`); return } setRequestOpen(true) }} />}
       {newProjectOpen && <NewProjectModal initialTemplate={newProjectOpen} onClose={() => setNewProjectOpen(null)} onCreate={createProject} />}
       {requestOpen && <PurchaseRequestModal total={estimatedTotal} onClose={() => setRequestOpen(false)} onSubmit={submitPurchaseRequest} />}

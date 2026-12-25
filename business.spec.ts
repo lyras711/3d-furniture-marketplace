@@ -3,8 +3,18 @@ import { test, expect } from '@playwright/test'
 test.use({ viewport: { width: 1440, height: 1000 }, contextOptions: { reducedMotion: 'reduce' }, launchOptions: { executablePath: process.env.CHROMIUM_PATH, channel: process.platform === 'darwin' ? 'chromium' : undefined, args: process.platform === 'darwin' ? ['--use-angle=metal'] : [] }, screenshot: 'only-on-failure', trace: 'retain-on-failure' })
 const url = (process.env.TEST_URL || 'http://127.0.0.1:5174').replace(/\/$/, '')
 
-test('root serves the B2B journey and the B2C showcase stays on a hidden shopper route', async ({ page }) => {
+test('root opens the start screen and links to the page for shops', async ({ page }) => {
   await page.goto(url)
+  await expect(page).toHaveTitle('Formivo — see your home in 3D')
+  await expect(page.getByRole('region', { name: 'Start your home' })).toBeVisible()
+  await expect(page.locator('.b2b')).toHaveCount(0)
+  await page.getByRole('link', { name: 'For shops' }).click()
+  await expect(page).toHaveURL(/\/for-business$/)
+  await expect(page.locator('.b2b')).toHaveCount(1)
+})
+
+test('the B2B journey has its own route and the B2C showcase stays on a hidden shopper route', async ({ page }) => {
+  await page.goto(`${url}/for-business`)
   await expect(page).toHaveTitle('Formivo for business — spatial shopping for furniture')
   await expect(page.getByRole('heading', { name: 'Let shoppers see it in their room.' })).toBeVisible()
   await expect(page.getByText('FOR ONLINE FURNITURE STORES')).toBeVisible()
@@ -17,7 +27,7 @@ test('root serves the B2B journey and the B2C showcase stays on a hidden shopper
 })
 
 test('business home switches between English, German and Greek and remembers the selection', async ({ page }) => {
-  await page.goto(url)
+  await page.goto(`${url}/for-business`)
   const language = page.locator('#business-language')
   await expect(language).toHaveValue('en')
   await expect(language.locator('option')).toHaveText(['English', 'Deutsch', 'Ελληνικά'])
@@ -51,12 +61,12 @@ test('business home switches between English, German and Greek and remembers the
 
 test('planner direct route opens the editor', async ({ page }) => {
   await page.goto(`${url}/planner`)
-  await expect(page).toHaveTitle('Formivo — room planner')
+  await expect(page).toHaveTitle('Formivo — see your home in 3D')
   await expect(page.locator('canvas')).toHaveAttribute('data-scene-ready', 'true')
 })
 
 test('business contact links open a proposal email and keep the customer demo visible', async ({ page }) => {
-  await page.goto(url)
+  await page.goto(`${url}/for-business`)
   const contactHref = /mailto:info@formivo3d\.com\?subject=Formivo%20B2B%20pilot%20conversation/
   const headerDemo = page.locator('.b2b-header').getByRole('link', { name: 'Open customer demo' })
   const journeyDemo = page.locator('#flow .b2b-heading > div').getByRole('link', { name: 'Open customer demo' })
@@ -73,7 +83,7 @@ test('business contact links open a proposal email and keep the customer demo vi
 test('business page stays within the viewport on desktop and mobile', async ({ page }) => {
   for (const width of [1440, 375]) {
     await page.setViewportSize({ width, height: 1000 })
-    await page.goto(url)
+    await page.goto(`${url}/for-business`)
     await expect(page.getByRole('heading', { name: 'Let shoppers see it in their room.' })).toBeVisible()
     for (const section of await page.locator('section').all()) await section.scrollIntoViewIfNeeded()
     await expect.poll(() => page.evaluate(() => [...document.images].every((image) => image.complete && image.naturalWidth > 0))).toBe(true)
